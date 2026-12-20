@@ -1,0 +1,153 @@
+# Channel-model semantic overlay for HELIX V EIGHT DSP ULTIMATE.
+# Structure (counts, band counts, matrix dims) is DISCOVERED from
+# HelixVEightDSPUltimate.json by atf_dsp.discovery and must not be duplicated here.
+# This file carries the SEMANTIC layer: labels, which EQ blocks belong to outputs,
+# virtual-channel identities / GLOBAL_EQ sub-blocks, and routing orientation.
+#
+# Layout was checked against the PC-Tool V EIGHT demo preset and two V EIGHT .pct6
+# files (Dev=44, OUTS=30=16 virtuals + 14 outputs, INS=18). Hardware behaviour of
+# the mapped cells is NOT yet confirmed on real silicon (hardware_confirmed=false).
+model: "HELIX V EIGHT DSP ULTIMATE"
+provisional_note: >
+  Discovered: inputs=12 (A-L), outputs=14 (A-N), output EQ = EQ1 (14 instances x15)
+  + EQ2 (14 instances x16), 16 virtual routing rows, 8 GLOBAL_EQ zones x 2 sub-blocks
+  (15 stages each). Output N has no FILTERS crossover stage (xover letters are A-M);
+  the engine treats Output N's crossover as unavailable rather than guessing a cell.
+  GLOBAL_EQ sub-block names and bypass cells were verified in the param map.
+
+# --- name templates: how a (class, id, band, coeff) resolves to a .at01 param name ---
+# {letter} = channel letter (output EQ is letter-first on this model); {band}=STAGE index;
+# {coeff} in B2,B1,B0,A2,A1.
+templates:
+  input_eq:   "MOD_INPUT_EQ_LINE_INPUTEQ{letter}_ALG0_STAGE{band}_{coeff}"
+  eq1:        "MOD_EQUALIZER_EQ_{letter}1_ALG0_STAGE{band}_{coeff}"
+  eq2:        "MOD_EQUALIZER_EQ_{letter}2_ALG0_STAGE{band}_{coeff}"
+  global_eq:  "MOD_GLOBAL_EQ_{subblock}_ALG0_STAGE{band}_{coeff}"
+  output_gain: "MOD_OUTPUTMUTE_ALG0_MUTE{index}"
+  output_mute: "MOD_OUTPUTMUTE_ALG0_MUTE{index}"     # same cell (gain/mute); mute=0
+  virtual_gain: "MOD_VCPMUTE_ALG0_MUTE{index}"
+  output_delay: "MOD_DELAY__PHASE_SWITCH_DELAY{letter}_DELAYAMT"
+  output_polarity: "MOD_DELAY__PHASE_SWITCH_INV{letter}_*"
+  input_mute:  "MOD_INPUTGAIN_ALG0_MUTE{index}"
+  output_xover: "MOD_FILTERS__PHASE_12DB_{letter}_ALG0_STAGE{stage}_{coeff}"
+  # Per-output whole-EQ bypass mono-mux (v EIGHT spells it MOD_BYPASS<letter>_...).
+  output_eq_bypass: "MOD_BYPASS{letter}_*INDEX"
+
+# --- EQ block -> channel-class assignment ---
+eq_blocks:
+  EQ1: { assigned_to: output, provisional: false }   # output EQ, bands 0..14
+  EQ2: { assigned_to: output, provisional: false }   # output EQ, bands 15..30 (31 physical stages)
+ui_band_count: 30
+# Graphic-EQ defaults, shared by the OUTPUT (EQUALIZER) and VIRTUAL (GLOBAL_EQ) 30-band EQs.
+# ISO 1/3-octave centres confirmed from the V EIGHT .pct6 preset (25 Hz..20 kHz, Q=4.3).
+graphic_eq:
+  frequencies_hz: [25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500,
+                   630, 800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300,
+                   8000, 10000, 12500, 16000, 20000]
+  default_q: 4.3
+
+# --- input channels: 12 line inputs A-L; extra .pct6 ICs (Digital/AUX/USB) have no
+# tunable line-input EQ family in this map (AUX uses separate HEC cells). ---
+inputs:
+  label_source: exe_strings
+  labels: { A: "Input A", B: "Input B", C: "Input C", D: "Input D",
+            E: "Input E", F: "Input F", G: "Input G", H: "Input H",
+            I: "Input I", J: "Input J", K: "Input K", L: "Input L" }
+  provisional: true
+
+# --- virtual channels (16 routing rows A-P): 8 carry GLOBAL_EQ, 8 are pass-through ---
+# Each global-EQ virtual has a 30-band EQ = two 15-stage GLOBAL_EQ sub-blocks. The
+# mapping of A-F, I, J follows the V EIGHT .pct6 virtual OC list (EQ bands on indices
+# 0..5, 8, 9) and the GLOBAL_EQ zone names in the param map.
+# VCP gain cells exist for A-N (MOD_VCPMUTE_ALG0_MUTE0..13); O/P have none.
+virtual_channels:
+  eq_bands: 30
+  channels:
+    A: { label: "Front L",      eq_subblocks: [FRONT_GLOBALEQFRONTL1, FRONT_GLOBALEQFRONTL2],
+         eq_bypass: "MOD_GLOBAL_EQ_FRONT_BYPASSFL" }
+    B: { label: "Front R",      eq_subblocks: [FRONT_GLOBALEQFRONTR1, FRONT_GLOBALEQFRONTR2],
+         eq_bypass: "MOD_GLOBAL_EQ_FRONT_BYPASSFR" }
+    C: { label: "Rear L",       eq_subblocks: [REAR_GLOBALEQREARL1, REAR_GLOBALEQREARL2],
+         eq_bypass: "MOD_GLOBAL_EQ_REAR_BYPASSRL" }
+    D: { label: "Rear R",       eq_subblocks: [REAR_GLOBALEQREARR1, REAR_GLOBALEQREARR2],
+         eq_bypass: "MOD_GLOBAL_EQ_REAR_BYPASSRR" }
+    E: { label: "Front Center", eq_subblocks: [CENTER_FRONT_GLOBALEQCENTERFRONT1, CENTER_FRONT_GLOBALEQCENTERFRONT2],
+         eq_bypass: "MOD_GLOBAL_EQ_CENTER_FRONT_BYPASSCF" }
+    F: { label: "Rear Center",  eq_subblocks: [CENTER_REAR_GLOBALEQCENTERREAR1, CENTER_REAR_GLOBALEQCENTERREAR2],
+         eq_bypass: "MOD_GLOBAL_EQ_CENTER_REAR_BYPASSCR" }
+    G: { label: "Pass Through 1", pass_through: true }
+    H: { label: "Pass Through 2", pass_through: true }
+    I: { label: "Subwoofer 1",  eq_subblocks: [SUB_GLOBALEQSUB11, SUB_GLOBALEQSUB12],
+         eq_bypass: "MOD_GLOBAL_EQ_SUB_BYPASSSUB1" }
+    J: { label: "Subwoofer 2",  eq_subblocks: [SUB_GLOBALEQSUB21, SUB_GLOBALEQSUB22],
+         eq_bypass: "MOD_GLOBAL_EQ_SUB_BYPASSSUB2" }
+    K: { label: "Pass Through 3", pass_through: true }
+    L: { label: "Pass Through 4", pass_through: true }
+    M: { label: "Pass Through 5", pass_through: true }
+    N: { label: "Pass Through 6", pass_through: true }
+    O: { label: "Pass Through 7", pass_through: true, has_gain: false }
+    P: { label: "Pass Through 8", pass_through: true, has_gain: false }
+
+# --- physical outputs A-N; roles are routing-dependent ---
+outputs:
+  letters_from: discovery
+  eq_bands: 30
+  has_crossover: true          # A-M carry FILTERS stages; N has no crossover stage
+  has_delay: true
+  has_polarity: true
+
+# --- routing: all SIX V EIGHT routing matrices, in PC-Tool <R> block order ---
+# orientation (row=destination, col=source), templates, dims and every cell were
+# validated 2026-12-20 against a PC-Tool-loaded V EIGHT .pct6 on real hardware:
+# all 6 parameter matrices matched the .pct6 <R> blocks exactly.
+# MAINMATRIX sources order mirrors the PC-Tool input list: Digital L/R, analog A-L,
+# AUX L/R, USB L/R. (Virtual O/P are rows 14/15; they feed OUTPUT_MATRIX, not NXMLINEAR.)
+# PC-Tool block order: MAINMATRIX, HECMIXER, OPTOMIXER, OUTPUTMATRIX, NXMLINEAR1, USBMIXER.
+routing:
+  matrices:
+    input_to_virtual:
+      template: "MOD_MAINMATRIX_ALG0_NXNMIXS3004P6ALG4VOL{row}{col}"
+      rows: virtual
+      cols: input
+      dims: [16, 18]
+      confirmed: true
+      sources: ["Digital In L", "Digital In R",
+                "Input A", "Input B", "Input C", "Input D",
+                "Input E", "Input F", "Input G", "Input H",
+                "Input I", "Input J", "Input K", "Input L",
+                "AUX In Left 1", "AUX In Right 1", "USB Left", "USB Right"]
+    hec_to_output:
+      template: "MOD_HEC_AUX_MATRIX_HECMIXER_ALG0_NXNMIXS3004P6ALG3VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["AUX In Left 1", "AUX In Right 1"]
+    opto_to_output:
+      template: "MOD_OPTO_MATRIX_OPTOMIXER_ALG0_NXNMIXS3004P6ALG2VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["Digital In L", "Digital In R"]
+    output_matrix:
+      template: "MOD_OUTPUT_MATRIX_OUTPUTMATRIX_ALG0_NXNMIXS3004P6ALG7VOL{row}{col}"
+      rows: index
+      cols: virtual
+      dims: [2, 16]
+      confirmed: true
+    virtual_to_output:
+      template: "MOD_NXMLINEAR1_ALG0_NXNMIXS3004P6ALG6VOL{row}{col}"
+      rows: output
+      cols: virtual
+      dims: [14, 14]
+      confirmed: true
+      # 14 output rows (A-N) x 14 virtual source columns (A-N).
+    usb_to_output:
+      template: "MOD_USB_MATRIX_USBMIXER_ALG0_NXNMIXS3004P6ALG8VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["USB Left", "USB Right"]
+  read_live: true

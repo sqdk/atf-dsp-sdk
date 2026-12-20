@@ -1,6 +1,6 @@
 # Channel-model semantic overlay for MATCH M 5.4DSP.
 # The STRUCTURE (counts, band counts, matrix dims) is DISCOVERED from the .at01 by
-# tools/discover_channels.py and must not be duplicated here. This file only carries
+# atf_dsp.discovery and must not be duplicated here. This file only carries
 # the SEMANTIC layer that can't be derived from names alone: human labels, which EQ
 # block is which, virtual-channel identities, and routing orientation.
 #
@@ -75,15 +75,23 @@ virtual_channels:
   # `label` below = the illustrative "Demo 1" setup name (exposed as .setup_label, and usable as a
   # convenience selector e.g. virtual("Subwoofer 1")). Canonical .label is the letter ("Virtual A").
   channels:
-    A: { label: "Front L",      eq_subblocks: [FRONT_GLOBALEQFRONTL1, FRONT_GLOBALEQFRONTL2] }
-    B: { label: "Front R",      eq_subblocks: [FRONT_GLOBALEQFRONTR1, FRONT_GLOBALEQFRONTR2] }
-    C: { label: "Rear L",       eq_subblocks: [REAR_GLOBALEQREARL1, REAR_GLOBALEQREARL2] }
-    D: { label: "Rear R",       eq_subblocks: [REAR_GLOBALEQREARR1, REAR_GLOBALEQREARR2] }
-    E: { label: "Front Center", eq_subblocks: [CENTER_GLOBALEQCF1, CENTER_GLOBALEQCF2] }
-    F: { label: "Rear Center",  eq_subblocks: [CENTER_REAR_GLOBALEQCENTERREAR1, CENTER_REAR_GLOBALEQCENTERREAR2] }
+    A: { label: "Front L",      eq_subblocks: [FRONT_GLOBALEQFRONTL1, FRONT_GLOBALEQFRONTL2],
+         eq_bypass: "MOD_GLOBAL_EQ_FRONT_BYPASSFL" }
+    B: { label: "Front R",      eq_subblocks: [FRONT_GLOBALEQFRONTR1, FRONT_GLOBALEQFRONTR2],
+         eq_bypass: "MOD_GLOBAL_EQ_FRONT_BYPASSFR" }
+    C: { label: "Rear L",       eq_subblocks: [REAR_GLOBALEQREARL1, REAR_GLOBALEQREARL2],
+         eq_bypass: "MOD_GLOBAL_EQ_REAR_BYPASSFL" }
+    D: { label: "Rear R",       eq_subblocks: [REAR_GLOBALEQREARR1, REAR_GLOBALEQREARR2],
+         eq_bypass: "MOD_GLOBAL_EQ_REAR_BYPASSFR" }
+    E: { label: "Front Center", eq_subblocks: [CENTER_GLOBALEQCF1, CENTER_GLOBALEQCF2],
+         eq_bypass: "MOD_GLOBAL_EQ_CENTER_BYPASSCF" }
+    F: { label: "Rear Center",  eq_subblocks: [CENTER_REAR_GLOBALEQCENTERREAR1, CENTER_REAR_GLOBALEQCENTERREAR2],
+         eq_bypass: "MOD_GLOBAL_EQ_CENTER_REAR_BYPASSCR" }
     G: { label: "Pass Through 1", pass_through: true }   # exists in routing but has NO EQ (absent from Virtual EQ tab)
-    H: { label: "Subwoofer 1",  eq_subblocks: [SUB_GLOBALEQFRONTL1, SUB_GLOBALEQSUBL2] }
-    I: { label: "Subwoofer 2",  eq_subblocks: [SUB_GLOBALEQSUBR1, SUB_GLOBALEQSUBR2] }
+    H: { label: "Subwoofer 1",  eq_subblocks: [SUB_GLOBALEQFRONTL1, SUB_GLOBALEQSUBL2],
+         eq_bypass: "MOD_GLOBAL_EQ_SUB_BYPASSSUBL" }
+    I: { label: "Subwoofer 2",  eq_subblocks: [SUB_GLOBALEQSUBR1, SUB_GLOBALEQSUBR2],
+         eq_bypass: "MOD_GLOBAL_EQ_SUB_BYPASSSUBR" }
   # order = matrix row order (A..I). G is pass-through: virtual('G').eq_band must raise (no EQ).
   # remaining-provisional: exact band->sub-block ordering (which block is the low half)
   # and the virtual gain/mute param mapping (GAIN role prefixes) — confirm on hardware/readback.

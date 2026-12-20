@@ -6,9 +6,10 @@ hardware experiments.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
 from atf_dsp import protocol
 from atf_dsp.models import at01_for_model, model_for_pid, model_fs, _fs_for
@@ -16,7 +17,12 @@ from atf_dsp.params import ParamMap
 from atf_dsp.protocol import Protocol
 from atf_dsp.transport import Link
 
+if TYPE_CHECKING:
+    from atf_dsp.slots import SetupSlotImage
+
 AddrOrName = Union[int, str]
+
+logger = logging.getLogger(__name__)
 
 
 class ApplyError(RuntimeError):
@@ -173,6 +179,43 @@ class Device:
             raise ValueError("setup number must be 1-10 (firmware maps N -> index N-1)")
         return self.proto.select_setup(n - 1)
 
+    def read_setup_slot_name(self, n: int) -> str | None:
+        """Read a V EIGHT Ultimate slot label without loading the setup image.
+
+        Return None for an unused slot or an empty string for a blank label.
+        """
+        from atf_dsp.slots import read_setup_slot_name
+
+        return read_setup_slot_name(self, n)
+
+    def read_setup_slot(self, n: int) -> SetupSlotImage | None:
+        """Read a V EIGHT Ultimate slot image, or return None for an unused slot."""
+        from atf_dsp.slots import read_setup_slot
+
+        return read_setup_slot(self, n)
+
+    def write_setup_slot(self, n: int, image: SetupSlotImage, *, overwrite: bool = False) -> None:
+        """Store and verify a same-amp slot image without selecting it."""
+        from atf_dsp.slots import write_setup_slot
+
+        write_setup_slot(self, n, image, overwrite=overwrite)
+
+    def delete_setup_slot(self, n: int) -> bool:
+        """Mark an inactive V EIGHT Ultimate slot empty and verify the flag.
+
+        Return True if cleared or False if already empty. Payload bytes are
+        not overwritten.
+        """
+        from atf_dsp.slots import delete_setup_slot
+
+        return delete_setup_slot(self, n)
+
+    def capture_setup_slot(self, template_slot: int, name: str) -> SetupSlotImage:
+        """Build a slot image from live tuning and a valid template on this amplifier."""
+        from atf_dsp.slots import capture_setup_slot
+
+        return capture_setup_slot(self, template_slot, name)
+
     # -- telemetry ---------------------------------------------------------
     def telemetry(self) -> bytes:
         """Return the raw 0x28 0x50 telemetry payload (supply voltage / temperature)."""
@@ -249,14 +292,24 @@ class Device:
         Returns the snapshot dict (``{hex(addr): raw_bytes}``) on success.
         """
         # Snapshot the exact byte-width of each write so restore is faithful (the base
-        # Device.snapshot reads a fixed 4 bytes; EQ bands are 20).
+        # Device.snapshot reads a fixed 4 bytes; EQ bands are 20). A short/empty read is a
+        # HARD error before any write: storing a partial snapshot would make rollback
+        # write garbage/zeros back into the DSP.
         snap: Dict[str, bytes] = {}
         if snapshot:
             for target, value in writes:
+                width = len(value)
                 addr = self._resolve_addr(target)
                 key = hex(addr)
-                if key not in snap:
-                    snap[key] = self.read_param(addr, nbytes=len(value))
+                if key in snap:
+                    continue
+                data = self.read_param(addr, nbytes=width)
+                if not data or len(data) < width:
+                    raise ApplyError(
+                        f"snapshot read failed at {target} ({hex(addr)}): expected {width} bytes, "
+                        f"got {len(data) if data else 0} — aborting before any writes"
+                    )
+                snap[key] = bytes(data[:width])
         try:
             for target, value in writes:
                 self.write_param(target, bytes(value), safeload=True)
@@ -269,12 +322,19 @@ class Device:
                             f"readback mismatch at {target} ({hex(addr)}): "
                             f"wrote {bytes(value).hex()} but read {bytes(got).hex()}"
                         )
-        except Exception:
+        except Exception as original:
+            restore_error: Optional[Exception] = None
             if snapshot and snap:
                 try:
                     self.restore(snap)
-                except Exception:  # pragma: no cover - restore is best-effort
-                    pass
+                except Exception as exc:  # noqa: BLE001 - report, never mask restore failure
+                    restore_error = exc
+                    logger.error("write_verified restore failed: %s", exc)
+            if restore_error is not None:
+                raise ApplyError(
+                    f"write_verified failed ({original}); RESTORE FAILED ({restore_error}) — "
+                    f"the device may be in a partially-written state"
+                ) from original
             raise
         return snap
 

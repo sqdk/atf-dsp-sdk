@@ -6,6 +6,7 @@ write <name|addr> <hex>. Writes support --dry-run.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from typing import Optional
 
@@ -76,6 +77,39 @@ def cmd_set_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_slot_info(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        image = dev.read_setup_slot(args.n)
+        print(f"slot {args.n}: {image.name if image is not None else 'empty'}")
+    return 0
+
+
+def cmd_list_setups(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        names = [dev.read_setup_slot_name(n) for n in range(1, 11)]
+        active = dev.get_setup()
+    for n, name in enumerate(names, start=1):
+        label = "empty" if name is None else name or "(unnamed)"
+        marker = " [active]" if n == active else ""
+        print(f"slot {n}: {label}{marker}")
+    return 0
+
+
+def cmd_store_setup(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        image = dev.capture_setup_slot(args.template, args.name)
+        dev.write_setup_slot(args.n, image, overwrite=args.overwrite)
+        print(f"stored and verified slot {args.n}: {image.name}")
+    return 0
+
+
+def cmd_delete_setup(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        deleted = dev.delete_setup_slot(args.n)
+    print(f"slot {args.n}: {'deleted' if deleted else 'already empty'}")
+    return 0
+
+
 def cmd_read(args: argparse.Namespace) -> int:
     with Device.connect(port=args.port, model=args.model, verbose=args.verbose) as dev:
         data = dev.read_param(args.target, nbytes=args.nbytes)
@@ -94,25 +128,56 @@ def cmd_write(args: argparse.Namespace) -> int:
 
 def _readonly_probe(dev) -> "object":
     """A no-write reachability + read/decode smoke test: identify, current setup, and each
-    output's current gain (exercises the read + decode path without changing anything)."""
+    output's current gain (exercises the read + decode path without changing anything).
+
+    Checks are real: an empty identify response, a missing setup number, or a short/empty
+    gain read is a FAIL. A raw gain cell of 0 is a valid MUTED state (PASS, distinct from a
+    failed read) because gain and mute share one cell."""
+    from atf_dsp import encoding
     from atf_dsp.validate import Report
+
     rep = Report(direction="Read-only probe (no writes)")
     try:
         ident = dev.identify()
-        rep.add("identify", bool(ident), "response", getattr(ident, "firmware", "ok") or "ok")
+        raw = getattr(ident, "raw", b"") or b""
+        fw = getattr(ident, "firmware", None)
+        model = getattr(ident, "model", None)
+        ok = bool(raw) or bool(fw) or bool(model)
+        detail = fw or model or (f"raw {len(raw)} bytes" if raw else "empty identity response")
+        rep.add("identify", ok, "non-empty identify response", detail)
     except Exception as exc:  # noqa: BLE001 - report, don't crash the probe
-        rep.add("identify", False, "response", f"error: {exc}")
+        rep.add("identify", False, "non-empty identify response", f"error: {exc}")
     try:
-        rep.add("get-setup", True, "1..N", dev.get_setup())
+        setup = dev.get_setup()
+        ok = isinstance(setup, int) and 1 <= setup <= 10
+        rep.add("get-setup", ok, "1..10", setup)
     except Exception as exc:  # noqa: BLE001
-        rep.add("get-setup", False, "1..N", f"error: {exc}")
+        rep.add("get-setup", False, "1..10", f"error: {exc}")
     try:
-        for letter in dev.model.output_letters:
-            g = dev.model.output(letter).gain_db()
-            rep.add(f"read output {letter} gain", True, "dB or muted",
-                    "muted/0 dB" if g is None else round(g, 2))
+        letters = list(dev.model.output_letters)
     except Exception as exc:  # noqa: BLE001
-        rep.add("read output gains", False, "dB", f"error: {exc}")
+        rep.add("read output gains", False, "dB or muted", f"error: {exc}")
+        return rep
+    if not letters:
+        rep.add("read output gains", False, "at least one output", "none")
+    for letter in letters:
+        control = f"read output {letter} gain"
+        try:
+            ref = dev.model.output(letter).resolve_gain()
+            data = dev.read_param(ref.name, nbytes=4)
+            if not data or len(data) < 4:
+                rep.add(control, False, "4-byte raw gain cell",
+                        f"short read ({len(data) if data else 0} bytes)")
+                continue
+            raw = int.from_bytes(data[:4], "big", signed=True)
+            if raw == 0:
+                actual = "muted (raw 0)"
+            else:
+                lin = abs(encoding.from_fixed(raw))
+                actual = round(20.0 * math.log10(lin), 2) if lin > 0 else "muted (raw 0)"
+            rep.add(control, True, "dB or muted", actual)
+        except Exception as exc:  # noqa: BLE001
+            rep.add(control, False, "dB or muted", f"error: {exc}")
     return rep
 
 
@@ -184,6 +249,29 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_set_setup)
+
+    p = sub.add_parser("slot-info", help="read the stored name of a V EIGHT Ultimate slot")
+    p.add_argument("n", type=int)
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_slot_info)
+
+    p = sub.add_parser("list-setups", help="list V EIGHT Ultimate setup slots and mark the active slot")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_list_setups)
+
+    p = sub.add_parser("store-setup", help="store the live tuning on a V EIGHT Ultimate")
+    p.add_argument("n", type=int, help="destination slot (1-based)")
+    p.add_argument("--template", type=int, required=True, help="existing setup slot on this amp")
+    p.add_argument("--name", required=True, help="slot label (1–16 printable ASCII characters)")
+    p.add_argument("--overwrite", action="store_true", help="allow replacing an occupied inactive slot")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_store_setup)
+
+    p = sub.add_parser("delete-setup", help="mark an inactive V EIGHT Ultimate setup slot empty")
+    p.add_argument("n", type=int, help="slot to delete (1-based)")
+    p.add_argument("--yes", action="store_true", required=True, help="confirm deletion")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_delete_setup)
 
     p = sub.add_parser("read", help="read raw bytes from a DSP param (name or addr)")
     p.add_argument("target")

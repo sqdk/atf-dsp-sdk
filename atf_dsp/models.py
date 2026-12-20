@@ -128,8 +128,10 @@ MODEL_AT01 = {
 # Only values VERIFIED against a real vendor .pct6 are listed; every other model returns
 # None (callers degrade gracefully) rather than guessing an id.
 #   VERIFIED: MATCH M 5.4DSP -> Dev=29 (user's real ~/Downloads/new-10-new-eq-2.pct6).
+#   VERIFIED: HELIX V EIGHT DSP ULTIMATE -> Dev=44 (PC-Tool V EIGHT demo .pct6, V=6.04.01/6.04.03).
 DEV_IDS = {
     "MATCH M 5.4DSP": 29,
+    "HELIX V EIGHT DSP ULTIMATE": 44,
 }
 
 
@@ -155,6 +157,7 @@ DEFAULT_FS = 48000
 # to its encoders, so EQ/crossover/delay/analyzer math tracks the device.
 MODEL_FS: Dict[str, int] = {
     "MATCH M 5.4DSP": 48000,   # bench-confirmed
+    "HELIX V EIGHT DSP ULTIMATE": 48000,   # PC-Tool device info (48 kHz) + hardware
 }
 
 # basename (.at01 / JSON) -> model display name, so fs resolves from either spelling.

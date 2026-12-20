@@ -320,17 +320,37 @@ python -m pytest tests -q                                          # offline
 ATF_DSP_SDK_HW=/dev/cu.usbmodemXXXX python -m pytest tests -q      # opt-in HW (read-only)
 ```
 
-## Persistence — changes are live-only (for now)
+## Persistence
 
-Everything the SDK writes goes to the DSP's running parameter RAM (opcode
-`0x03`). Changes take effect immediately but are **not saved to the amp's stored
-setups**: expect them to be lost on a power cycle and, most likely, overwritten
-when a setup is selected. The SDK can switch between stored setups
-(`set_setup`) but cannot yet write one — proper, hardware-tested persistence is
-planned but not implemented.
+Ordinary DSP writes (including `apply_setup`) update RAM only. On the **HELIX
+V EIGHT DSP ULTIMATE**, store the running tuning directly over USB:
 
-Until then, the way to keep a tune is to export the live state to a PC-Tool
-setup file and store it with the DSP PC-Tool:
+```sh
+atf-dsp-sdk store-setup 4 --template 2 --name Measurement
+atf-dsp-sdk list-setups
+atf-dsp-sdk set-setup 4
+```
+
+Use an existing, valid setup on the same amplifier as the template (slot 2 in
+this example). The SDK captures the live per-slot DSP words, preserves
+template-derived and auxiliary data, and leaves shared/global flash settings
+alone. The display metadata comes from `Setup.from_device`, which cannot
+recover every PC-Tool field. Keep other controllers and tuning writes idle
+during capture and storage.
+
+The destination stays inactive; selecting it is a separate step. An occupied
+destination requires `--overwrite`. The SDK backs it up and attempts to
+restore it if the write fails. Both the new image and any restored image are
+verified before the slot is marked valid.
+
+To clear an inactive slot, use `atf-dsp-sdk delete-setup N --yes`. This marks
+the slot empty and verifies that flag; it neither overwrites the stored payload
+bytes nor restores a factory setup.
+
+The Python equivalents are `dev.capture_setup_slot(template_slot, name)`,
+`dev.write_setup_slot(slot, image)`, `dev.read_setup_slot(slot)`, and
+`dev.delete_setup_slot(slot)`.
+For other models, export the live state and store it using PC-Tool:
 
 ```python
 from atf_dsp import Setup

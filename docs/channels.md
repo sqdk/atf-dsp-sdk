@@ -7,7 +7,7 @@ mental model: physical **inputs**, **virtual** (tuning) channels, physical
 It is **data-driven and model-agnostic**. Every count and shape comes from two
 sources, never from hardcoded per-model logic:
 
-1. **Structure** — `tools/discover_channels.discover()` reads the inflated `.at01`
+1. **Structure** — `atf_dsp.discovery.discover()` reads the inflated `.at01`
    and derives input/output counts + letters, EQ blocks + band counts, gain/delay/
    mute/xover families, and the routing-matrix dimensions.
 2. **Semantics** — `atf_dsp/data/<model>.channels.yaml` supplies the layer that can't
@@ -84,6 +84,37 @@ dev.model.virtual("A").resolve_eq_band(0).base  # -> MOD_GLOBAL_EQ_FRONT_GLOBALE
 dev.model.virtual("A").resolve_eq_band(15).base # -> MOD_GLOBAL_EQ_FRONT_GLOBALEQFRONTL2_ALG0_STAGE0_B2 (2nd sub-block)
 dev.model.virtual("H").resolve_eq_band(0).base  # -> MOD_GLOBAL_EQ_SUB_GLOBALEQFRONTL1_ALG0_STAGE0_B2 (SUB naming quirk)
 ```
+
+### Non-destructive mute/unmute
+
+Output and virtual gain/mute share ONE DSP cell (0 = mute, else signed gain with polarity in the
+sign for outputs). Calling `.mute(True)` therefore loses the previous level until you restore it.
+For measurements, use the context manager on either an output or virtual channel:
+
+```python
+out = dev.model.output("A")
+with out.muted():                      # snapshots the raw cell, writes 0, restores on exit
+    ...                                # measure other channels while A is silent
+# exact prior gain (and output polarity) is back
+```
+
+It refuses to mute if the snapshot read fails/short, and a restore failure propagates rather than
+being swallowed. Lower-level `read_gain_cell()` / `restore_gain_cell(raw)` are also available.
+
+### Other models
+
+A second semantic overlay ships for **HELIX V EIGHT DSP ULTIMATE**
+(`atf_dsp/data/HelixVEightDSPUltimate.channels.yaml`, PC-Tool `Dev=44`): 12 line inputs A–L
+(shared gain/mute cell exposed via `input.gain()`/`gain_db()`/`muted()`), 14 outputs A–N
+(letter-first EQ templates `MOD_EQUALIZER_EQ_{letter}{1|2}_...`), 16 virtual channels A–P (8
+with GLOBAL_EQ sub-blocks and 8 pass-throughs; A–N have VCP gain cells, O/P do not), plus all
+six routing matrices in PC-Tool block order: 16×18 input→virtual, 14×2 HEC/OPTO/USB→output,
+2×16 output matrix, and 14×14 virtual→output. Output N has no crossover FILTERS stage
+(`output.has_crossover is False`), so crossover operations raise a clear `ChannelModelError`
+instead of guessing a cell. Cell mapping was validated against PC-Tool-pushed V EIGHT setups on
+real hardware for output gains/polarity/EQ/delay/crossover, virtual gains/EQ, input gain/EQ,
+and all six routing matrices; full hardware-confirmation remains provisional
+(`hardware_confirmed=false`).
 
 ## What is CONFIRMED vs PROVISIONAL
 

@@ -1,6 +1,8 @@
 """Tests for the model registry + support-metadata guard API (atf_dsp.models)."""
 import atf_dsp
 from atf_dsp import models
+from atf_dsp.device import Device
+from atf_dsp import transport
 
 
 def test_model_info_hardware_confirmed_m54():
@@ -74,3 +76,13 @@ def test_model_info_flags_incomplete_topology():
     info = atf_dsp.model_info("HELIX DSP ULTRA")
     assert info["topology"] is not None and info["topology"]["complete"] is False
     assert any("INCOMPLETE" in w for w in info["warnings"])
+
+
+def test_explicit_port_resolves_pid_and_model(monkeypatch):
+    """Device.connect(port=...) must resolve the USB PID from port info, not leave model None."""
+    monkeypatch.setattr(transport, "_pid_for_port", lambda port: 0x2012)
+    dev = Device.connect(port="/dev/cu.usbmodem213201", dry_run=True)
+    assert dev.link.pid == 0x2012
+    assert dev.model_name == "HELIX V EIGHT DSP ULTIMATE"
+    assert dev.params is not None
+    assert dev.model.model_name == "HelixVEightDSPUltimate"

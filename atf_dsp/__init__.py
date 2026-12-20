@@ -24,6 +24,7 @@ from atf_dsp.channels import ChannelModel, InputChannel, OutputChannel, VirtualC
 from atf_dsp.channels import crossover_characteristic
 from atf_dsp.rta import RTA
 from atf_dsp.analyzer import InputAnalyzer, Spectrum, read_input
+from atf_dsp.slots import SetupSlotImage
 from atf_dsp.pct6 import (
     Setup,
     SetupMetadata,
@@ -75,6 +76,7 @@ __all__ = [
     "Spectrum",
     "read_input",
     "Setup",
+    "SetupSlotImage",
     "SetupMetadata",
     "Channel",
     "EqBand",

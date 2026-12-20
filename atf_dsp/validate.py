@@ -105,6 +105,7 @@ class VirtualVec:
     gain_db: float
     mute: bool
     eq: List[EqSpec]
+    has_gain: bool = True
 
 
 @dataclass(frozen=True)
@@ -131,6 +132,8 @@ class TestVector:
     inputs: List[InputVec]
     routes: List[RouteCell]
     fs: int = encoding.DEFAULT_FS
+    # matrix name -> (rows, cols), used to locate the matching .pct6 <R> block by dims
+    route_dims: Dict[str, Tuple[int, int]] = field(default_factory=dict)
 
 
 # Deterministic per-channel EQ band positions + values. Distinct across channels AND bands.
@@ -197,14 +200,17 @@ def build_test_vector(model) -> TestVector:
         delay = round(0.5 * (oi + 1), 3)           # distinct ms per output (-> distinct samples)
         eq = _eq_specs_for(oi, _band_frequency_or_iso(oc), oc.eq_band_count)
         # crossover: rotate HP-only / LP-only / both so off-section recovery is exercised.
+        # Outputs without a FILTERS crossover stage in the model (e.g. V EIGHT Output N)
+        # get crossover=None so the vector never targets a non-existent cell.
         char = chars[oi % 2]
         slope = 12 if (oi % 3 == 1) else 24
         hp = round(60.0 + 10.0 * oi, 2)
         lp = round(2000.0 + 250.0 * oi, 2)
         mode = oi % 3
-        xover = CrossoverSpec(hp=(hp if mode != 2 else None),
-                              lp=(lp if mode != 1 else None),
-                              characteristic=char, slope=slope)
+        xover = (CrossoverSpec(hp=(hp if mode != 2 else None),
+                               lp=(lp if mode != 1 else None),
+                               characteristic=char, slope=slope)
+                 if getattr(oc, "has_crossover", True) else None)
         # inverted outputs (polarity = the gain-cell sign). NOT on muted outputs: mute zeroes the
         # shared cell, so polarity is unrecoverable there (would be a false mismatch).
         polarity = (oi % 3 == 0) and not muted
@@ -217,7 +223,8 @@ def build_test_vector(model) -> TestVector:
         gain = round(-2.0 - 0.5 * vi, 3)
         eq = ([] if vc.pass_through
               else _eq_specs_for(vi, _band_frequency_or_iso(vc), vc.eq_band_count))
-        virtuals.append(VirtualVec(index=vi, key=vc.key, gain_db=gain, mute=muted, eq=eq))
+        virtuals.append(VirtualVec(index=vi, key=vc.key, gain_db=gain, mute=muted, eq=eq,
+                                   has_gain=bool(getattr(vc, "has_gain", True))))
 
     inputs: List[InputVec] = []
     # Inputs have no graphic-frequency table; borrow the shared graphic freqs (or the ISO
@@ -279,8 +286,9 @@ def build_test_vector(model) -> TestVector:
             if k >= 5:
                 break
 
+    route_dims = {name: tuple(mtx.dims) for name, mtx in model.routing._matrices.items()} if model.routing else {}
     return TestVector(outputs=outputs, virtuals=virtuals, inputs=inputs, routes=routes,
-                      fs=encoding.DEFAULT_FS)
+                      fs=encoding.DEFAULT_FS, route_dims=route_dims)
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +528,8 @@ def _all_targets(device, vector: TestVector) -> List[Tuple[str, int]]:
                         pass
     for vv in vector.virtuals:
         vc = model.virtuals()[vv.index]
-        targets.append((vc.resolve_gain().name, 4))
+        if vv.has_gain:
+            targets.append((vc.resolve_gain().name, 4))
         for spec in vv.eq:
             targets.append((vc.resolve_eq_band(spec.band).base, 20))
     for iv in vector.inputs:
@@ -601,10 +610,11 @@ def _apply_vector(model, vector: TestVector, *, allow_unsafe: bool) -> None:
                          slope=ov.crossover.slope, unsafe=allow_unsafe)
     for vv in vector.virtuals:
         vc = model.virtuals()[vv.index]
-        if vv.mute:
-            vc.mute(True)
-        else:
-            vc.gain(vv.gain_db)
+        if vv.has_gain:
+            if vv.mute:
+                vc.mute(True)
+            else:
+                vc.gain(vv.gain_db)
         for spec in vv.eq:
             vc.eq_band(spec.band, spec.f, spec.q, spec.gain_db, kind=spec.kind)
     for iv in vector.inputs:
@@ -664,15 +674,16 @@ def _readback_and_check(device, vector: TestVector, rep: Report, tol: Tolerance)
 
     for vv in vector.virtuals:
         vc = model.virtuals()[vv.index]
-        raw = _read_word(device, vc.resolve_gain().name)
-        if vv.mute:
-            lin = encoding.from_fixed(raw) if raw is not None else None
-            rep.add(f"Virtual {vv.key} mute", lin is not None and abs(lin) < 1e-9, True,
-                    None if raw is None else round(encoding.from_fixed(raw), 6))
-        else:
-            g = _read_gain_db(device, vc.resolve_gain().name)
-            rep.add(f"Virtual {vv.key} gain", g is not None and approx(g, vv.gain_db, tol.gain_db),
-                    vv.gain_db, None if g is None else round(g, 3))
+        if vv.has_gain:
+            raw = _read_word(device, vc.resolve_gain().name)
+            if vv.mute:
+                lin = encoding.from_fixed(raw) if raw is not None else None
+                rep.add(f"Virtual {vv.key} mute", lin is not None and abs(lin) < 1e-9, True,
+                        None if raw is None else round(encoding.from_fixed(raw), 6))
+            else:
+                g = _read_gain_db(device, vc.resolve_gain().name)
+                rep.add(f"Virtual {vv.key} gain", g is not None and approx(g, vv.gain_db, tol.gain_db),
+                        vv.gain_db, None if g is None else round(g, 3))
         _check_eq_readback(device, vc.resolve_eq_band, vv.eq, f"Virtual {vv.key}", rep, tol)
 
     for iv in vector.inputs:
@@ -772,7 +783,10 @@ def assert_matches_pct6(setup_or_path, vector: TestVector, *,
         else:
             rep.add(f"Virtual {vv.key}", False, "present", "missing")
             continue
-        _check_pct6_gain_mute(ch, vv.mute, vv.gain_db, f"Virtual {vv.key}", rep, tol)
+        if vv.has_gain:
+            _check_pct6_gain_mute(ch, vv.mute, vv.gain_db, f"Virtual {vv.key}", rep, tol)
+        else:
+            rep.skip(f"Virtual {vv.key} gain/mute (no gain cell)")
         _check_pct6_eq(ch, vv.eq, f"Virtual {vv.key}", rep, tol)
 
     # inputs -----------------------------------------------------------------
@@ -857,15 +871,24 @@ def _check_pct6_routing(setup, vector: TestVector, rep: Report, tol: Tolerance) 
     blocks = setup.routing.blocks
     for rc in vector.routes:
         ctrl = f"Route {rc.matrix}[{rc.row},{rc.col}]"
-        try:
-            border = _ROUTE_ORDER.index(rc.matrix)
-        except ValueError:
-            rep.add(ctrl, False, rc.gain_db, "unknown matrix")
-            continue
-        if border >= len(blocks):
-            rep.add(ctrl, False, rc.gain_db, "no routing block")
-            continue
-        block = blocks[border]
+        block = None
+        dims = (vector.route_dims or {}).get(rc.matrix)
+        if dims is not None:
+            rows, cols = dims
+            for b in blocks:
+                if b.ins == cols and b.outs == rows:
+                    block = b
+                    break
+        if block is None:
+            try:
+                border = _ROUTE_ORDER.index(rc.matrix)
+            except ValueError:
+                rep.add(ctrl, False, rc.gain_db, "unknown matrix")
+                continue
+            if border >= len(blocks):
+                rep.add(ctrl, False, rc.gain_db, "no routing block")
+                continue
+            block = blocks[border]
         ins = block.ins or 0
         gindex = rc.row * ins + rc.col
         lin = block.gains.get(f"G{gindex}")
