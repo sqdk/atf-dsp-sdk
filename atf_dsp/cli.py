@@ -77,6 +77,21 @@ def cmd_set_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_slot_info(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        image = dev.read_setup_slot(args.n)
+        print(f"slot {args.n}: {image.name if image is not None else 'empty'}")
+    return 0
+
+
+def cmd_store_setup(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        image = dev.capture_setup_slot(args.template, args.name)
+        dev.write_setup_slot(args.n, image, overwrite=args.overwrite)
+        print(f"stored and verified slot {args.n}: {image.name}")
+    return 0
+
+
 def cmd_read(args: argparse.Namespace) -> int:
     with Device.connect(port=args.port, model=args.model, verbose=args.verbose) as dev:
         data = dev.read_param(args.target, nbytes=args.nbytes)
@@ -216,6 +231,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(func=cmd_set_setup)
+
+    p = sub.add_parser("slot-info", help="read the stored name of a V EIGHT Ultimate slot")
+    p.add_argument("n", type=int)
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_slot_info)
+
+    p = sub.add_parser("store-setup", help="store the live tuning on a V EIGHT Ultimate")
+    p.add_argument("n", type=int, help="destination slot (1-based)")
+    p.add_argument("--template", type=int, required=True, help="existing setup slot on this amp")
+    p.add_argument("--name", required=True, help="slot label (1–16 printable ASCII characters)")
+    p.add_argument("--overwrite", action="store_true", help="allow replacing an occupied inactive slot")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_store_setup)
 
     p = sub.add_parser("read", help="read raw bytes from a DSP param (name or addr)")
     p.add_argument("target")

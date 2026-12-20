@@ -122,3 +122,29 @@ Two independent subagents re-derived the claims from the bytes, each prompted to
 - HELIX DSP.3 (`App_DSP3_Release.bin`): SafeLoad handler byte-identical to M5.4DSP, relocated
   0x5b6c→0x5d98 (same `movs r2,0x20`, `movs r6,0x1c`, `cmp r4,5/bhi`, `strb [r2,0x16]`/`[r3,0x17]`).
   Shared codebase across all 35 models; per-model deltas = `.at01` map, PID, literal-pool RAM addrs.
+
+## V EIGHT Ultimate USB setup slots
+
+- Filememory reads use `1E <offset:BE16> <type> <count> <slot> 00`; the response
+  echoes that header and appends the requested bytes. Writes use
+  `1F <offset:BE16> <type> <count> <slot> 00 00 <data>`; the response echoes
+  the eight-byte header with count zero. Slot indices on the wire are zero-based.
+- Types `02` (DSP words), `03` (auxiliary DSP words) and `05` (name and
+  setup metadata) are per-slot. Type `06` is the validity byte. The SDK
+  invalidates the slot, writes and verifies the three blocks, then marks it
+  valid. Recalling a slot uses the existing setup-select command.
+- DSP blocks start with a big-endian record count and entries of
+  `(offset:BE16, uncompressed_size:BE16, kind:u8)`. Each record begins with
+  a BE16 DSP word address. Kind 0 carries literal big-endian 32-bit words;
+  kind 1 carries a single zero marker for a run of zero words. The indexed
+  size includes the address in both cases. The decoded address extents are
+  `[0, 16842)` and `[43724, 43769)`, respectively.
+- The metadata envelope is `length:BE16`, a 16-byte name, the setup
+  container and a BE32 sum of its signed bytes. Types `12` and `13` are
+  shared across slots. The SDK preserves them, along with device
+  configuration, when saving a per-slot image.
+- Verified on USB PID `0x2012`: the type `02` serializer reproduced a
+  captured vendor block byte-for-byte; a new live image written to slot 4
+  read back byte-for-byte and recall restored a route cell that had been
+  changed in RAM after saving. No power-cycle or acoustic check was performed
+  for this write.

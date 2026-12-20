@@ -9,13 +9,16 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Dict, List, Optional, Union
 
 from atf_dsp import protocol
 from atf_dsp.models import at01_for_model, model_for_pid, model_fs, _fs_for
 from atf_dsp.params import ParamMap
 from atf_dsp.protocol import Protocol
 from atf_dsp.transport import Link
+
+if TYPE_CHECKING:
+    from atf_dsp.slots import SetupSlotImage
 
 AddrOrName = Union[int, str]
 
@@ -175,6 +178,24 @@ class Device:
         if not 1 <= n <= 10:
             raise ValueError("setup number must be 1-10 (firmware maps N -> index N-1)")
         return self.proto.select_setup(n - 1)
+
+    def read_setup_slot(self, n: int) -> SetupSlotImage | None:
+        """Read a V EIGHT Ultimate slot image, or return None for an unused slot."""
+        from atf_dsp.slots import read_setup_slot
+
+        return read_setup_slot(self, n)
+
+    def write_setup_slot(self, n: int, image: SetupSlotImage, *, overwrite: bool = False) -> None:
+        """Store and verify a same-amp slot image without selecting it."""
+        from atf_dsp.slots import write_setup_slot
+
+        write_setup_slot(self, n, image, overwrite=overwrite)
+
+    def capture_setup_slot(self, template_slot: int, name: str) -> SetupSlotImage:
+        """Build a slot image from live tuning and a valid template on this amplifier."""
+        from atf_dsp.slots import capture_setup_slot
+
+        return capture_setup_slot(self, template_slot, name)
 
     # -- telemetry ---------------------------------------------------------
     def telemetry(self) -> bytes:

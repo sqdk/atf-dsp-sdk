@@ -45,6 +45,8 @@ WRITE_FLAG_SAFELOAD = 0x00   # any value != 0xFF selects SafeLoad (when payload 
 DEFAULT_INSTANCE = 0
 DEFAULT_WORD_SIZE = 4        # DSP words are 32-bit
 SAFELOAD_MAX_PAYLOAD = 0x1A  # payload length must be < 0x1a for the SafeLoad path
+FILE_READ_CHUNK = 200
+FILE_WRITE_CHUNK = 128
 
 
 def _addr_bytes(addr: int) -> bytes:
@@ -70,6 +72,19 @@ def encode_select_setup(idx: int) -> bytes:
     if not 0 <= idx <= 0xFF:
         raise ValueError(f"setup index out of range: {idx}")
     return bytes([OP_CONFIG_SET, 0x00, 0x00, CFG_SELECT_SETUP, 0x00, idx, 0x00, 0x00])
+
+
+def encode_file_read(kind: int, slot: int, offset: int, count: int) -> bytes:
+    if not 1 <= count <= FILE_READ_CHUNK or offset + count > 0x10000:
+        raise ValueError("invalid file read extent")
+    return bytes([OP_CONFIG_GET]) + _addr_bytes(offset) + bytes([kind, count, slot, 0])
+
+
+def encode_file_write(kind: int, slot: int, offset: int, data: bytes) -> bytes:
+    if not 1 <= len(data) <= FILE_WRITE_CHUNK or offset + len(data) > 0x10000:
+        raise ValueError("invalid file write extent")
+    return (bytes([OP_CONFIG_SET]) + _addr_bytes(offset)
+            + bytes([kind, len(data), slot, 0, 0]) + data)
 
 
 def encode_read_param(instance: int, addr: int, nbytes: int = DEFAULT_WORD_SIZE) -> bytes:
@@ -107,6 +122,19 @@ class Protocol:
     def select_setup(self, idx: int, read_timeout: float = 2.0) -> bytes:
         """Switch to a stored setup by 0-based index via the clean 0x1F path (no mute)."""
         return self.link.command(encode_select_setup(idx), read_timeout)
+
+    def read_file_chunk(self, kind: int, slot: int, offset: int, count: int) -> bytes:
+        request = encode_file_read(kind, slot, offset, count)
+        response = self.link.command(request)
+        if len(response) != len(request) + count or not response.startswith(request):
+            raise RuntimeError(f"invalid flash read response for type {kind:#04x} at {offset:#06x}")
+        return response[len(request):]
+
+    def write_file_chunk(self, kind: int, slot: int, offset: int, data: bytes) -> None:
+        request = encode_file_write(kind, slot, offset, data)
+        response = self.link.command(request, read_timeout=1.0)
+        if response != request[:4] + bytes([0, slot, 0, 0]):
+            raise RuntimeError(f"invalid flash write acknowledgment for type {kind:#04x} at {offset:#06x}")
 
     def read_param(
         self,

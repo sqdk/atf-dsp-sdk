@@ -120,12 +120,12 @@ class _Pct6Codec:
         raise Pct6Error("no known .pct6/.afpx variant could decrypt this file")
 
     @staticmethod
-    def encrypt(xml_bytes: bytes, variant: str = "XOR:ATFV6") -> bytes:
+    def encrypt(xml_bytes: bytes, variant: str = "XOR:ATFV6", *, level: int = 6) -> bytes:
         """Serialize ``xml_bytes`` back to a container. The exact inverse of
         :meth:`decrypt` for the ``plain`` / ``XOR:*`` / ``raw`` variants."""
         if variant == "raw":
             return xml_bytes
-        compressed = q_compress(xml_bytes)
+        compressed = q_compress(xml_bytes, level)
         if variant == "plain":
             return compressed
         if variant.startswith("XOR:"):
@@ -156,9 +156,9 @@ def decrypt(file_bytes: bytes) -> Tuple[str, bytes]:
     return _Pct6Codec.decrypt(file_bytes)
 
 
-def encrypt(xml_bytes: bytes, variant: str = "XOR:ATFV6") -> bytes:
+def encrypt(xml_bytes: bytes, variant: str = "XOR:ATFV6", *, level: int = 6) -> bytes:
     """Re-encrypt XML bytes to container bytes for the given variant."""
-    return _Pct6Codec.encrypt(xml_bytes, variant)
+    return _Pct6Codec.encrypt(xml_bytes, variant, level=level)
 
 
 # ---------------------------------------------------------------------------
