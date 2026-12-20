@@ -104,12 +104,16 @@ being swallowed. Lower-level `read_gain_cell()` / `restore_gain_cell(raw)` are a
 ### Other models
 
 A second semantic overlay ships for **HELIX V EIGHT DSP ULTIMATE**
-(`atf_dsp/data/HelixVEightDSPUltimate.channels.yaml`, PC-Tool `Dev=44`): 12 line inputs A–L,
-14 outputs A–N (letter-first EQ templates `MOD_EQUALIZER_EQ_{letter}{1|2}_...`), 16 virtual
-channels A–P (8 with GLOBAL_EQ sub-blocks and 8 pass-throughs; A–N have VCP gain cells, O/P do
-not), plus primary 16×18 input→virtual and 14×14 virtual→output matrices. Output N has no
-crossover FILTERS stage (`output.has_crossover is False`), so crossover operations raise a clear
-`ChannelModelError` instead of guessing a cell. Its semantics are unverified on real silicon
+(`atf_dsp/data/HelixVEightDSPUltimate.channels.yaml`, PC-Tool `Dev=44`): 12 line inputs A–L
+(shared gain/mute cell exposed via `input.gain()`/`gain_db()`/`muted()`), 14 outputs A–N
+(letter-first EQ templates `MOD_EQUALIZER_EQ_{letter}{1|2}_...`), 16 virtual channels A–P (8
+with GLOBAL_EQ sub-blocks and 8 pass-throughs; A–N have VCP gain cells, O/P do not), plus all
+six routing matrices in PC-Tool block order: 16×18 input→virtual, 14×2 HEC/OPTO/USB→output,
+2×16 output matrix, and 14×14 virtual→output. Output N has no crossover FILTERS stage
+(`output.has_crossover is False`), so crossover operations raise a clear `ChannelModelError`
+instead of guessing a cell. Cell mapping was validated against PC-Tool-pushed V EIGHT setups on
+real hardware for output gains/polarity/EQ/delay/crossover, virtual gains/EQ, input gain/EQ,
+and all six routing matrices; full hardware-confirmation remains provisional
 (`hardware_confirmed=false`).
 
 ## What is CONFIRMED vs PROVISIONAL

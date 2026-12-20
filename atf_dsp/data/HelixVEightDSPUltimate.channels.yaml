@@ -96,12 +96,13 @@ outputs:
   has_delay: true
   has_polarity: true
 
-# --- routing: primary input->virtual and virtual->output matrices ---
-# Orientation follows the M 5.4DSP convention (row=destination, col=source); dims and
-# templates match the param map. Confirmed=false until validated on hardware/PC-Tool.
+# --- routing: all SIX V EIGHT routing matrices, in PC-Tool <R> block order ---
+# orientation (row=destination, col=source), templates, dims and every cell were
+# validated 2026-12-20 against a PC-Tool-loaded V EIGHT .pct6 on real hardware:
+# all 6 parameter matrices matched the .pct6 <R> blocks exactly.
 # MAINMATRIX sources order mirrors the PC-Tool input list: Digital L/R, analog A-L,
-# AUX L/R, USB L/R. The V EIGHT .pct6 demo routes Virtual A-D from cols 2..5 (Inputs A-D)
-# and Virtual I/J from cols 6/7 (Inputs E/F), consistent with that column order.
+# AUX L/R, USB L/R. (Virtual O/P are rows 14/15; they feed OUTPUT_MATRIX, not NXMLINEAR.)
+# PC-Tool block order: MAINMATRIX, HECMIXER, OPTOMIXER, OUTPUTMATRIX, NXMLINEAR1, USBMIXER.
 routing:
   matrices:
     input_to_virtual:
@@ -109,18 +110,44 @@ routing:
       rows: virtual
       cols: input
       dims: [16, 18]
-      confirmed: false
+      confirmed: true
       sources: ["Digital In L", "Digital In R",
                 "Input A", "Input B", "Input C", "Input D",
                 "Input E", "Input F", "Input G", "Input H",
                 "Input I", "Input J", "Input K", "Input L",
                 "AUX In Left 1", "AUX In Right 1", "USB Left", "USB Right"]
+    hec_to_output:
+      template: "MOD_HEC_AUX_MATRIX_HECMIXER_ALG0_NXNMIXS3004P6ALG3VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["AUX In Left 1", "AUX In Right 1"]
+    opto_to_output:
+      template: "MOD_OPTO_MATRIX_OPTOMIXER_ALG0_NXNMIXS3004P6ALG2VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["Digital In L", "Digital In R"]
+    output_matrix:
+      template: "MOD_OUTPUT_MATRIX_OUTPUTMATRIX_ALG0_NXNMIXS3004P6ALG7VOL{row}{col}"
+      rows: index
+      cols: virtual
+      dims: [2, 16]
+      confirmed: true
     virtual_to_output:
       template: "MOD_NXMLINEAR1_ALG0_NXNMIXS3004P6ALG6VOL{row}{col}"
       rows: output
       cols: virtual
       dims: [14, 14]
-      confirmed: false
-      # 14 output rows (A-N) x 14 virtual source columns (A-N; virtual O/P feed the
-      # separate 2x16 OUTPUT_MATRIX block).
+      confirmed: true
+      # 14 output rows (A-N) x 14 virtual source columns (A-N).
+    usb_to_output:
+      template: "MOD_USB_MATRIX_USBMIXER_ALG0_NXNMIXS3004P6ALG8VOL{row}{col}"
+      rows: output
+      cols: input
+      dims: [14, 2]
+      confirmed: true
+      sources: ["USB Left", "USB Right"]
   read_live: true

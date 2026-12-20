@@ -72,6 +72,41 @@ def test_plan_setup_writes_applies_cinv_polarity_to_gain_cell():
     assert int.from_bytes(gain2, "big", signed=True) == mag
 
 
+def test_plan_setup_writes_input_gain_and_mutes_unassigned_output():
+    xml = b"""<ATF Dev="29" V="6.04.01" OUTS="2" INS="1">
+<OC ON="0" CN="0" MT="0" HPi="31" LPi="30" Finit="30" CE="1">
+<Vol L="1"/><T T="0"/></OC>
+<OC ON="1" CN="1" MT="1" HPi="31" LPi="30" Finit="30" CE="1">
+<Vol L="1"/><T T="0"/></OC>
+<IC IN="0" CN="1" MT="0" HPi="1" LPi="0" Finit="0"><Vol L="0.501187"/><T T="0"/></IC>
+</ATF>"""
+    dev = Device(link=Link(dry_run=True), param_map=_m54_pm(), model="MATCH M 5.4DSP")
+    writes, skipped = plan_setup_writes(dev, Setup.from_xml(xml))
+    by_name = dict(writes)
+    # MT=0 unassigned output is muted (PC-Tool behaviour); assigned Output B stays unity.
+    assert int.from_bytes(by_name["MOD_OUTPUTMUTE_ALG0_MUTE0"], "big", signed=True) == 0
+    assert int.from_bytes(by_name["MOD_OUTPUTMUTE_ALG0_MUTE1"], "big", signed=True) == encoding.UNITY
+    # Input A gain (-6 dB) is written to the shared MOD_INPUTGAIN cell.
+    exp_in = encoding.gain_db_to_raw(20.0 * math.log10(0.501187))
+    assert int.from_bytes(by_name["MOD_INPUTGAIN_ALG0_MUTE0"], "big", signed=True) == exp_in
+    assert skipped == 0
+
+
+def test_input_gain_and_nondestructive_mute():
+    pm = _m54_pm()
+    dev = Device(link=Link(dry_run=True, mem={}), param_map=pm, model="MATCH M 5.4DSP")
+    ic = dev.model.input("A")
+    assert ic.resolve_gain().name == ic.resolve_mute().name == "MOD_INPUTGAIN_ALG0_MUTE0"
+    ic.gain(-6.0)
+    addr = dev.link.mem and pm.addr("MOD_INPUTGAIN_ALG0_MUTE0")
+    assert int.from_bytes(dev.link.mem[addr], "big", signed=True) == encoding.gain_db_to_raw(-6.0)
+    assert ic.gain_db() == pytest.approx(-6.0, abs=0.05)
+    raw = ic.read_gain_cell()
+    with ic.muted():
+        assert ic.read_gain_cell() == 0
+    assert ic.read_gain_cell() == raw
+
+
 # --- apply_setup dry-run / live -------------------------------------------------
 def _m54_setup() -> Setup:
     dry = Device(link=Link(dry_run=True, mem={}), param_map=_m54_pm(), model="MATCH M 5.4DSP")

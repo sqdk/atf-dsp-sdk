@@ -157,6 +157,7 @@ DEFAULT_FS = 48000
 # to its encoders, so EQ/crossover/delay/analyzer math tracks the device.
 MODEL_FS: Dict[str, int] = {
     "MATCH M 5.4DSP": 48000,   # bench-confirmed
+    "HELIX V EIGHT DSP ULTIMATE": 48000,   # PC-Tool device info (48 kHz) + hardware
 }
 
 # basename (.at01 / JSON) -> model display name, so fs resolves from either spelling.

@@ -19,8 +19,8 @@ This module carries three layers, kept deliberately separate:
    ``Routing``) — the structured model parsed from the ``<ATF>`` XML container.
 
 3. ``apply_setup`` — maps a parsed ``Setup`` onto a connected (or dry-run) ``Device``'s
-   channel model via the hardware-confirmed typed API (gain / EQ). See its docstring for
-   the device-PID match caveat.
+   channel model via the typed API (gain/mute, polarity, EQ, EQ bypass, delay, crossover,
+   routing). See its docstring for the device-PID match caveat.
 
 Nothing here reinvents DSP math: gain/EQ writes go through the confirmed encoders in
 :mod:`atf_dsp.encoding` / :mod:`atf_dsp.controls` / :mod:`atf_dsp.channels`.
@@ -832,7 +832,15 @@ def _from_device(device: "Device") -> "Setup":
     # VIRTUAL->OUTPUT block. Block order + dims + G-orientation confirmed against a real M54 file.
     route_el = ET.Element("Route")
     ridx = 0
-    for name in ("input_to_virtual", "digital_to_virtual", "virtual_to_output"):
+    # Export matrices in overlay/model order (matches the PC-Tool <R> block order per model);
+    # fall back to the M 5.4DSP triple when an overlay has no routing block.
+    try:
+        route_names = list(model.routing._matrices.keys())
+    except Exception:
+        route_names = []
+    if not route_names:
+        route_names = ["input_to_virtual", "digital_to_virtual", "virtual_to_output"]
+    for name in route_names:
         mtx = getattr(model.routing, name, None)
         if mtx is None:
             continue
@@ -894,13 +902,17 @@ class PidMismatchError(RuntimeError):
 def plan_setup_writes(device: "Device", setup: Setup):
     """Compute the (param_name, value_bytes) writes a Setup maps to, WITHOUT emitting them.
 
-    The single source of truth for what an apply touches: gain/mute (confirmed encoders)
-    and peaking EQ bands (confirmed). Delay/crossover/routing are gated encoders and are
-    deliberately skipped here. Returns ``(writes, skipped)`` where *writes* is a list of
-    ``(name, bytes)`` and *skipped* counts channel-level items that could not be resolved.
+    The single source of truth for what an apply touches. Covers the DSP-backed fields in
+    the .pct6 model: shared gain/mute cells (outputs, virtuals, inputs; polarity via the
+    gain-cell sign), output/virtual EQ bypass, peaking EQ bands (output, virtual, input),
+    output delays, output crossovers (HP/LP stages), and routing-matrix cells. Returns
+    ``(writes, skipped)`` where *writes* is a list of ``(name, bytes)`` and *skipped*
+    counts channel-level items that could not be resolved.
     """
     from atf_dsp import encoding
-    from atf_dsp.channels import ChannelModelError
+    from atf_dsp.channels import (
+        ChannelModelError, EQ_ACTIVE_INDEX, EQ_BYPASS_INDEX, _XOVER_Q, _XOVER_STAGES,
+    )
 
     model = device.model
     writes: List[Tuple[str, bytes]] = []
@@ -913,11 +925,12 @@ def plan_setup_writes(device: "Device", setup: Setup):
         except ChannelModelError:
             skipped += 1
             return
-        # gain / mute (shared OUTPUTMUTE/VCP gain cell); inputs only carry a mute cell.
+        # gain / mute (shared OUTPUTMUTE/VCP/INPUTGAIN cell); outputs/virtuals use sign for polarity.
         try:
             if hasattr(target, "resolve_gain"):
                 gref = target.resolve_gain()
-                if ch.mute:
+                unassigned_output = (ch.kind == "output" and ch.assigned is False)
+                if ch.mute or unassigned_output:
                     raw = 0
                 else:
                     mag = encoding.gain_db_to_raw(ch.gain_db if ch.gain_db is not None else 0.0)
@@ -930,6 +943,14 @@ def plan_setup_writes(device: "Device", setup: Setup):
                 writes.append((target.resolve_mute().name, encoding.to_bytes_be(0)))
         except (ChannelModelError, ValueError, AttributeError):
             skipped += 1
+        # whole-EQ bypass (mono-mux; non-destructive)
+        if ch.eq_bypass is not None and not getattr(target, "pass_through", False):
+            try:
+                bref = target.resolve_eq_bypass()
+                idx = EQ_BYPASS_INDEX if ch.eq_bypass else EQ_ACTIVE_INDEX
+                writes.append((bref.name, encoding.to_bytes_be(idx)))
+            except (ChannelModelError, ValueError, AttributeError):
+                skipped += 1
         # EQ bands (peaking only)
         for i, band in enumerate(ch.eq_bands):
             if i >= band_limit or band.bypass or band.kind != "peaking":
@@ -940,6 +961,46 @@ def plan_setup_writes(device: "Device", setup: Setup):
                 writes.append((ref.base, b"".join(encoding.to_bytes_be(c) for c in coeffs)))
             except (ChannelModelError, ValueError):
                 skipped += 1
+        # output delay (integer samples in <T T=...>) and crossover stages
+        if hasattr(target, "resolve_delay"):
+            try:
+                raw_delay = ch.delay_raw or {}
+                dkey = next((k for k in ("T", "D", "d") if k in raw_delay), None)
+                if dkey is not None:
+                    samples = int(float(raw_delay[dkey]))
+                    writes.append((target.resolve_delay().name,
+                                   encoding.to_bytes_be(samples & 0xFFFFFFFF)))
+            except (ChannelModelError, ValueError, TypeError, AttributeError):
+                skipped += 1
+        if hasattr(target, "resolve_crossover") and getattr(target, "has_crossover", True):
+            try:
+                xo = ch.crossover_bands()
+            except Exception:
+                xo = {"highpass": None, "lowpass": None}
+            for kind in ("highpass", "lowpass"):
+                band = xo.get(kind)
+                active = (band is not None and not band.bypass
+                          and abs(band.gain_db) >= 1.0 and band.raw_type in FIL_XOVER_CHARACTERISTIC)
+                char = FIL_XOVER_CHARACTERISTIC.get(band.raw_type) if active else None
+                slope = abs(int(round(band.gain_db))) if active else 0
+                qs: List[float] = []
+                if active and char in _XOVER_Q and slope in _XOVER_Q[char]:
+                    qs = list(_XOVER_Q[char][slope])
+                elif active:
+                    # Unknown characteristic/slope: leave the section untouched rather than guess.
+                    skipped += 1
+                    continue
+                for pos, _stage in enumerate(_XOVER_STAGES[kind]):
+                    try:
+                        ref = target.resolve_crossover(kind, pos)
+                        if pos < len(qs):
+                            coeffs = encoding.biquad_rbj(kind, band.freq, qs[pos], 0.0, fs=device.fs)
+                        else:
+                            coeffs = [0, 0, encoding.UNITY, 0, 0]
+                        writes.append((ref.base, b"".join(encoding.to_bytes_be(c) for c in coeffs)))
+                    except (ChannelModelError, ValueError):
+                        skipped += 1
+                        break
 
     try:
         virt_keys = [v.key for v in model.virtuals()]
@@ -963,14 +1024,49 @@ def plan_setup_writes(device: "Device", setup: Setup):
     in_letters = model.input_letters
     for ch in setup.inputs:
         if ch.index >= len(in_letters):
-            # Inputs beyond the physical line inputs are DIGITAL sources (Digital L/R) with
-            # no tunable DSP params — nothing to write. Only flag as skipped (a genuinely
-            # lost mapping) if such a channel actually carries writable content.
-            if ch.eq_bands or ch.mute:
+            # Inputs beyond the physical line inputs are DIGITAL/AUX/USB sources; only flag
+            # skipped (a genuinely lost mapping) if such a channel carries writable content.
+            if ch.eq_bands or ch.mute or ch.gain_db is not None:
                 skipped += 1
             continue
         letter = in_letters[ch.index]
         _plan_channel(lambda l=letter: model.input(l), ch, model.input(letter).eq_band_count)
+
+    # routing: pair overlay/model matrices with .pct6 <R> blocks (same block order, else dims).
+    try:
+        matrices = list(model.routing._matrices.values()) if model.routing else []
+    except Exception:
+        matrices = []
+    blocks = list(setup.routing.blocks)
+    used_blocks: set = set()
+    for mi, mtx in enumerate(matrices):
+        rows, cols = mtx.dims
+        block_idx = None
+        if mi < len(blocks) and mi not in used_blocks:
+            cand = blocks[mi]
+            if cand.ins == cols and cand.outs == rows:
+                block_idx = mi
+        if block_idx is None:
+            for bi, cand in enumerate(blocks):
+                if bi not in used_blocks and cand.ins == cols and cand.outs == rows:
+                    block_idx = bi
+                    break
+        if block_idx is None:
+            continue
+        used_blocks.add(block_idx)
+        block = blocks[block_idx]
+        for r in range(rows):
+            for c in range(cols):
+                try:
+                    name = mtx.template.format(row=f"{r:02d}", col=f"{c:02d}")
+                except (KeyError, ValueError):
+                    skipped += 1
+                    continue
+                if name not in model.params:
+                    skipped += 1
+                    continue
+                lin = block.gains.get(f"G{r * cols + c}", 0.0)
+                writes.append((name, encoding.to_bytes_be(encoding.to_fixed(lin))))
 
     return writes, skipped
 
@@ -982,7 +1078,8 @@ def apply_setup(
     force: bool = False,
 ) -> ApplyResult:
     """Map ``setup``'s per-channel values onto ``device``'s channel model and write them
-    through the hardware-CONFIRMED typed API (gain + EQ; delay/crossover/routing skipped).
+    through the typed API (gain/mute + polarity, peaking EQ, whole-EQ bypass, delay,
+    crossover stages, and routing matrices).
 
     Safety model:
       * ``dry_run=True`` (DEFAULT) never transmits to real hardware. If the device's link

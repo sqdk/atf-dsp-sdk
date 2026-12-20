@@ -330,8 +330,9 @@ class _GainCellMixin:
             ctrls._write_word(addr, raw & 0xFFFFFFFF)
 
 
-class InputChannel(_Channel):
-    """A physical line input. Input EQ and input mute are hardware-CONFIRMED."""
+class InputChannel(_GainCellMixin, _Channel):
+    """A physical line input. Input EQ and the shared input gain/mute cell are
+    hardware-CONFIRMED on the M 5.4DSP and validated against PC-Tool on V EIGHT."""
 
     provisional = False
 
@@ -346,14 +347,36 @@ class InputChannel(_Channel):
         """Resolve input-EQ band *i* to its 5 INPUTEQ<letter> STAGE<i> coeff params."""
         return self._model._resolve_input_eq(self.letter, i)
 
-    def resolve_mute(self) -> ParamRef:
+    def resolve_gain(self) -> ParamRef:
+        """Input gain and mute share one cell (MOD_INPUTGAIN_ALG0_MUTE{index})."""
         return self._model._resolve_input_mute(self.letter)
+
+    def resolve_mute(self) -> ParamRef:
+        return self.resolve_gain()
+
+    def gain_db(self) -> Optional[float]:
+        """Input gain magnitude in dB, or None if muted / unreadable."""
+        try:
+            raw = self.read_gain_cell()
+        except ChannelModelError:
+            return None
+        if raw == 0:
+            return None
+        lin = abs(encoding.from_fixed(raw))
+        return None if lin <= 0 else 20.0 * math.log10(lin)
+
+    def gain(self, db: float) -> "InputChannel":
+        """Set input gain (dB) in the shared input gain/mute cell."""
+        raw = encoding.gain_db_to_raw(db)
+        self._controls()._write_word(self.resolve_gain().addr, raw)
+        return self
 
     def eq_band(self, i: int, f: float, Q: float, gain_db: float, kind: str = "peaking") -> "InputChannel":
         self._write_eq(self.resolve_eq_band(i), f, Q, gain_db, kind)
         return self
 
     def mute(self, muted: bool = True) -> "InputChannel":
+        # Gain and mute share the cell; use `muted()` for a non-destructive temporary mute.
         ref = self.resolve_mute()
         self._controls().set_mute(ref.name, muted)
         return self
@@ -807,6 +830,11 @@ class RoutingMatrix:
             idx = self.model._virtual_axis_index(selector)
         elif kind == "output":
             idx = self.model._output_index(str(selector))
+        elif kind in ("index", "raw"):
+            if isinstance(selector, str) and selector.strip().lstrip("-").isdigit():
+                idx = int(selector.strip())
+            else:
+                raise ChannelModelError(f"{self.name}: axis kind '{kind}' needs an integer index, got {selector!r}")
         else:
             raise ChannelModelError(f"unknown axis kind '{kind}'")
         if not 0 <= idx < size:
@@ -883,6 +911,11 @@ class Routing:
         self.input_to_virtual: Optional[RoutingMatrix] = matrices.get("input_to_virtual")
         self.digital_to_virtual: Optional[RoutingMatrix] = matrices.get("digital_to_virtual")
         self.virtual_to_output: Optional[RoutingMatrix] = matrices.get("virtual_to_output")
+        # Expose additional overlay matrices as attributes too (e.g. V EIGHT's
+        # hec_to_output / opto_to_output / usb_to_output / output_matrix).
+        for _name, _mtx in matrices.items():
+            if not hasattr(self, _name):
+                setattr(self, _name, _mtx)
 
     def matrix(self, name: str) -> RoutingMatrix:
         m = self._matrices.get(name)

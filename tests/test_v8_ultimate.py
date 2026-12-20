@@ -9,7 +9,7 @@ from atf_dsp.channels import ChannelModel, ChannelModelError
 from atf_dsp.device import Device
 from atf_dsp.discovery import discover
 from atf_dsp.params import ParamMap
-from atf_dsp.pct6 import Setup
+from atf_dsp.pct6 import Setup, plan_setup_writes
 from atf_dsp.transport import Link
 
 
@@ -150,7 +150,20 @@ def test_v8_inputs_and_routing_resolve(model: ChannelModel, pm: ParamMap):
     assert i2v.dims == (16, 18) and v2o.dims == (14, 14)
     assert (i2v.rows_kind, i2v.cols_kind) == ("virtual", "input")
     assert (v2o.rows_kind, v2o.cols_kind) == ("output", "virtual")
-    assert i2v.confirmed is False and v2o.confirmed is False
+    assert i2v.confirmed is True and v2o.confirmed is True
+    assert list(model.routing._matrices) == [
+        "input_to_virtual", "hec_to_output", "opto_to_output",
+        "output_matrix", "virtual_to_output", "usb_to_output"]
+    assert model.routing.hec_to_output.dims == (14, 2)
+    assert model.routing.matrix("hec_to_output").dims == (14, 2)
+    assert model.routing.matrix("opto_to_output").dims == (14, 2)
+    assert model.routing.matrix("output_matrix").dims == (2, 16)
+    assert model.routing.matrix("usb_to_output").dims == (14, 2)
+    assert model.routing.matrix("output_matrix").cell_param(0, "A") == \
+        "MOD_OUTPUT_MATRIX_OUTPUTMATRIX_ALG0_NXNMIXS3004P6ALG7VOL0000"
+    assert model.routing.matrix("output_matrix").cell_param(0, "A") in pm
+    assert model.routing.matrix("usb_to_output").cell_param("A", "USB Left") == \
+        "MOD_USB_MATRIX_USBMIXER_ALG0_NXNMIXS3004P6ALG8VOL0000"
     assert len(i2v.sources) == 18
     # Virtual A <- Input A lands at col 2 (Digital L/R occupy cols 0/1).
     assert i2v.cell_param("A", "Input A") == "MOD_MAINMATRIX_ALG0_NXNMIXS3004P6ALG4VOL0002"
@@ -173,6 +186,23 @@ def test_v8_offline_validation_harness_roundtrips():
     assert setup.metadata.pid == 44
     assert len(setup.virtuals) == 16 and len(setup.outputs) == 14
     assert len(setup.inputs) == 18          # 12 line inputs + 4 digital/AUX/USB + 2 USB
+    assert [(b.ins, b.outs) for b in setup.routing.blocks] == [
+        (18, 16), (2, 14), (2, 14), (16, 2), (14, 14), (2, 14)]
     # from_device -> Direction A comparison passes offline for the full vector
     rep_a = validate.assert_matches_pct6(setup, vec)
     assert rep_a.ok, rep_a.summary()
+
+
+def test_v8_plan_covers_all_setup_control_families():
+    pm = ParamMap.load("HelixVEightDSPUltimate")
+    dev = _mem_device(pm)
+    vec = validate.build_test_vector(dev.model)
+    validate.exercise_all(dev, vec, snapshot=False)
+    setup = Setup.from_device(dev)
+    writes, _skipped = plan_setup_writes(dev, setup)
+    names = [n for n, _ in writes]
+    for token in ("MOD_OUTPUTMUTE", "MOD_VCPMUTE", "MOD_INPUTGAIN", "MOD_DELAY",
+                  "MOD_FILTERS", "MOD_EQUALIZER_EQ", "MOD_GLOBAL_EQ", "MOD_INPUT_EQ",
+                  "MOD_MAINMATRIX", "MOD_NXMLINEAR1", "MOD_HEC_AUX_MATRIX",
+                  "MOD_OPTO_MATRIX", "MOD_USB_MATRIX", "MOD_OUTPUT_MATRIX", "BYPASS"):
+        assert any(token in n for n in names), f"plan missing {token}"

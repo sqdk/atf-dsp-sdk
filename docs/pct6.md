@@ -38,8 +38,8 @@ on top.
 
 3. **`Device.apply_setup(setup, dry_run=True, force=False)`** (also `pct6.apply_setup`).
    Maps setup outputs/inputs onto the device channel model **by index → letter** and
-   writes **gain + peaking EQ** through the hardware-confirmed typed API (crossover/delay/
-   routing are gated encoders and are skipped here). Safety:
+   writes the DSP-backed fields: gain/mute (incl. output polarity sign and input gain),
+   peaking EQ, whole-EQ bypass, delays, crossover stages, and routing cells. Safety:
    - `dry_run=True` (default) never transmits to real hardware. On a dry-run link the 0x03
      SafeLoad frames are still *built* (inspect `device.link.sent`); on a real link it is
      plan-only. A real apply is the explicit `dry_run=False` opt-in and snapshots the gain
