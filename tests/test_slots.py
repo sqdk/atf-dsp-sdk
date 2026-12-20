@@ -98,6 +98,31 @@ def test_setup_slot_round_trip_and_guards():
         Device(SimpleNamespace(pid=0x2008)).read_setup_slot(4)
 
 
+def test_delete_setup_requires_confirmation_and_only_clears_validity(monkeypatch, capsys):
+    link = FlashLink()
+    link.close = lambda: None
+    dev = Device(link)
+    dev.write_setup_slot(3, image("Retain"))
+    dev.write_setup_slot(4, image("Delete"))
+    link.files[6, 0] = bytearray(b"\x01")
+    link.writes.clear()
+    monkeypatch.setattr(Device, "connect", lambda **kwargs: dev)
+
+    with pytest.raises(SystemExit) as exc:
+        main(["delete-setup", "4"])
+    assert exc.value.code == 2
+    assert main(["delete-setup", "1", "--yes"]) == 1
+    assert not link.writes
+
+    assert main(["delete-setup", "4", "--yes"]) == 0
+    assert main(["delete-setup", "4", "--yes"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["slot 4: deleted", "slot 4: already empty"]
+    assert link.writes == [(6, 3, 0, b"\x00")]
+    assert dev.read_setup_slot(4) is None
+    assert dev.read_setup_slot(3).name == "Retain"
+    assert dev.get_setup() == 1
+
+
 @pytest.mark.parametrize("occupied", [False, True])
 def test_setup_slot_failed_readback_recovers(occupied):
     link = FlashLink()

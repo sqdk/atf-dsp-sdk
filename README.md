@@ -343,8 +343,13 @@ destination requires `--overwrite`. The SDK backs it up and attempts to
 restore it if the write fails. Both the new image and any restored image are
 verified before the slot is marked valid.
 
+To clear an inactive slot, use `atf-dsp-sdk delete-setup N --yes`. This marks
+the slot empty and verifies that flag; it neither overwrites the stored payload
+bytes nor restores a factory setup.
+
 The Python equivalents are `dev.capture_setup_slot(template_slot, name)`,
-`dev.write_setup_slot(slot, image)`, and `dev.read_setup_slot(slot)`.
+`dev.write_setup_slot(slot, image)`, `dev.read_setup_slot(slot)`, and
+`dev.delete_setup_slot(slot)`.
 For other models, export the live state and store it using PC-Tool:
 
 ```python

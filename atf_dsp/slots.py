@@ -205,10 +205,31 @@ def read_setup_slot(device: Device, slot: int) -> SetupSlotImage | None:
     return image
 
 
-def _write_image(device: Device, index: int, image: SetupSlotImage) -> None:
+def _require_inactive(device: Device, slot: int) -> None:
+    active = device.get_setup()
+    if active not in range(1, 11):
+        raise RuntimeError("cannot modify a slot with unknown active setup")
+    if active == slot:
+        raise RuntimeError(f"cannot modify the active setup (slot {slot})")
+
+
+def _invalidate_slot(device: Device, index: int) -> None:
     device.proto.write_file_chunk(VALID, index, 0, b"\x00")
     if _valid(device, index):
-        raise RuntimeError("slot could not be marked invalid")
+        raise RuntimeError(f"setup slot {index + 1} could not be marked invalid")
+
+
+def delete_setup_slot(device: Device, slot: int) -> bool:
+    index = _slot_index(device, slot)
+    if not _valid(device, index):
+        return False
+    _require_inactive(device, slot)
+    _invalidate_slot(device, index)
+    return True
+
+
+def _write_image(device: Device, index: int, image: SetupSlotImage) -> None:
+    _invalidate_slot(device, index)
     for kind, data in ((METADATA, image.metadata), (DSP, image.dsp), (AUX, image.auxiliary)):
         for offset in range(0, len(data), FILE_WRITE_CHUNK):
             device.proto.write_file_chunk(kind, index, offset, data[offset:offset + FILE_WRITE_CHUNK])
@@ -229,17 +250,13 @@ def write_setup_slot(device: Device, slot: int, image: SetupSlotImage, *, overwr
         backup = read_setup_slot(device, slot)
         if backup is None:
             raise RuntimeError(f"setup slot {slot} changed during backup")
-    active = device.get_setup()
-    if active not in range(1, 11) or active == slot:
-        raise RuntimeError("cannot overwrite the active setup or write with unknown active setup")
+    _require_inactive(device, slot)
     try:
         _write_image(device, index, image)
     except (Exception, KeyboardInterrupt) as original:
         try:
             if backup is None:
-                device.proto.write_file_chunk(VALID, index, 0, b"\x00")
-                if _valid(device, index):
-                    raise RuntimeError("slot is still valid")
+                _invalidate_slot(device, index)
             else:
                 _write_image(device, index, backup)
         except (Exception, KeyboardInterrupt) as recovery:

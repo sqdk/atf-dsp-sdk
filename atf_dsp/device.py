@@ -200,6 +200,16 @@ class Device:
 
         write_setup_slot(self, n, image, overwrite=overwrite)
 
+    def delete_setup_slot(self, n: int) -> bool:
+        """Mark an inactive V EIGHT Ultimate slot empty and verify the flag.
+
+        Return True if cleared or False if already empty. Payload bytes are
+        not overwritten.
+        """
+        from atf_dsp.slots import delete_setup_slot
+
+        return delete_setup_slot(self, n)
+
     def capture_setup_slot(self, template_slot: int, name: str) -> SetupSlotImage:
         """Build a slot image from live tuning and a valid template on this amplifier."""
         from atf_dsp.slots import capture_setup_slot

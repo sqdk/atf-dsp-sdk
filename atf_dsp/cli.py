@@ -103,6 +103,13 @@ def cmd_store_setup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_delete_setup(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        deleted = dev.delete_setup_slot(args.n)
+    print(f"slot {args.n}: {'deleted' if deleted else 'already empty'}")
+    return 0
+
+
 def cmd_read(args: argparse.Namespace) -> int:
     with Device.connect(port=args.port, model=args.model, verbose=args.verbose) as dev:
         data = dev.read_param(args.target, nbytes=args.nbytes)
@@ -259,6 +266,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--overwrite", action="store_true", help="allow replacing an occupied inactive slot")
     p.add_argument("--port")
     p.set_defaults(func=cmd_store_setup)
+
+    p = sub.add_parser("delete-setup", help="mark an inactive V EIGHT Ultimate setup slot empty")
+    p.add_argument("n", type=int, help="slot to delete (1-based)")
+    p.add_argument("--yes", action="store_true", required=True, help="confirm deletion")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_delete_setup)
 
     p = sub.add_parser("read", help="read raw bytes from a DSP param (name or addr)")
     p.add_argument("target")
