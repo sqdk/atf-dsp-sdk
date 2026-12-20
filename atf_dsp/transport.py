@@ -11,6 +11,7 @@ payload exactly.
 """
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 from typing import List, Optional
@@ -97,6 +98,28 @@ def find_atf_ports():
     return [p for p in list_ports.comports() if getattr(p, "vid", None) == ATF_VID]
 
 
+def _pid_for_port(port: str) -> Optional[int]:
+    """Look up the USB PID of an explicitly named serial port via pyserial port info.
+
+    ``Device.connect(port=...)`` passes the port explicitly, so ``Link.open`` never ran the
+    VID auto-discovery branch; without this lookup ``link.pid`` stayed None and the model
+    (hence the param map and channel model) was not resolved. Matching uses the device
+    path, with a realpath fallback for symlinked tty/cu names."""
+    try:
+        from serial.tools import list_ports
+    except ImportError:  # pragma: no cover - pyserial is a declared dependency
+        return None
+    try:
+        real = os.path.realpath(port)
+        for p in list_ports.comports():
+            dev = getattr(p, "device", None)
+            if dev == port or (dev and os.path.realpath(dev) == real):
+                return getattr(p, "pid", None)
+    except Exception:  # noqa: BLE001 - enumeration is best-effort
+        return None
+    return None
+
+
 class Link:
     """USB-CDC serial link to an ACO device, with ACO framing and a dry-run mode.
 
@@ -150,6 +173,8 @@ class Link:
                 )
             port = hits[0].device
             self.pid = getattr(hits[0], "pid", None)
+        else:
+            self.pid = _pid_for_port(port)
         self.port = port
         if self.dry_run:
             return self
