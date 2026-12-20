@@ -37,7 +37,7 @@ Decryptor: `scratchpad/pct6_decrypt.py` (stdlib only; auto-detects all variants)
 Qt `QDomDocument` XML, parsed by `FUN_00615090` (references `"afpxFileType:"`). Root `<ATF>`:
 
 - **`<ATF>` attributes** (metadata): `Dev` = the PC-Tool **INTERNAL device-type id** (its own
-  model enum, e.g. `29` for the M 5.4DSP, `50` for the UP 8BMW) — **NOT the USB PID** (`0x2008`
+  model enum, e.g. `29` for the M 5.4DSP, `41` for the UP 8BMW, `44` for the V EIGHT DSP ULTIMATE) — **NOT the USB PID** (`0x2008`
   for the M 5.4DSP): the two are different number spaces (see `atf_dsp.models.DEV_IDS` for the
   internal ids vs `PID_MODELS` for the USB PIDs). `V` = tool version (e.g. `6.03.03`),
   `OUTS` = output-channel count, `INS` = input-channel count, `FN` = original path, plus
@@ -74,7 +74,10 @@ accepts library-written files.
 Discriminate by **crossover presence**: physical outputs carry `HPi`/`LPi` (crossover filter
 indices); virtual channels have neither. This is NOT `OUTS/2` — confirmed on two files:
 - M 5.4DSP (`Dev=29`): `OUTS=18` = **9 virtual + 9 output**.
-- UP 8BMW (`Dev=50`): `OUTS=20` = **11 virtual + 9 output**.
+- UP 8BMW (`Dev=41`): `OUTS=20` = **11 virtual + 9 output**.
+- HELIX V EIGHT DSP ULTIMATE (`Dev=44`): `OUTS=30` = **16 virtual + 14 output**. Its virtual OCs
+  have no `HPi`/`LPi`; migrated V TWELVE virtuals may carry placeholder `HPi=0 LPi=0` with no
+  filters, which the parser also classifies as virtual.
 Each group is re-indexed 0.. → A.. . `<IC>` (inputs) use `IN` (0..3 = Main A–D, 4..5 = Digital L/R).
 `Setup` exposes `.virtuals`, `.outputs`, `.inputs`; `apply_setup` maps them to
 `model.virtual`/`model.output`/`model.input`.
@@ -120,14 +123,13 @@ Each channel's `CN` is a role code (same value threads the input→virtual→out
 = Front Left). The name isn't a stored string — `CN` keys a `std::map<int, ChannelSetup>` in the exe
 (builder `FUN_005f0410`, lookup `0x5ef5d0`) whose descriptor is composed as
 `"[type] [position] [side] [band] [number]"` (composer `0x5f3e30`) from `tr()` keys. The full
-**53-entry `CN`→name table** is recovered into `atf_dsp/pct6.py` (`CN_NAMES`), VALIDATED against the
-UP-8BMW inputs (CN 1/2=Front L/R, 14/15=Rear L/R, 26/27=Subwoofer 1/2, 38/39=Digital In L/R,
-54/55=AUX In L/R). `Channel.name` auto-resolves from `CN`. **CN 13 & 25 resolve to `"Unknown
-(CN13/25)"`** — they appear in setups authored/migrated from v6.03.03 but are **absent from the
-analyzed v6.04.01 map** (the enum was pruned between versions), so we don't assert a name for them
-(`CN_NAMES_UNKNOWN` flags the two; the current tool can't validate them, and may itself render a
-migrated CN 13/25 as "Not assigned"). So the friendly-names problem is closed: labels come from the
-tool's own table, with the two orphaned codes honestly marked Unknown.
+**53-entry `CN`→name table** is recovered into `atf_dsp/pct6.py` (`CN_NAMES`), validated against the
+UP-8BMW inputs (CN 1/2=Front L/R, 14/15=Rear L/R, 38/39=Digital In L/R, 54/55=AUX In L/R) and the
+PC-Tool 6.05 V EIGHT output display (CN 25/26=Subwoofer 1/2). `Channel.name` auto-resolves from
+`CN`. **CN 13 resolves to `"Unknown (CN13)"`** — it appears in setups authored/migrated from
+v6.03.03 but is **absent from the analyzed v6.04.01 map** (the enum was pruned between versions),
+so we don't assert a name for it (`CN_NAMES_UNKNOWN` flags it). So the friendly-names problem is
+closed: labels come from the tool's own table, with the orphaned code honestly marked Unknown.
 
 ## `<Route>` / `<R>` routing blocks — THREE-block structure (RESOLVED 2026-08-28, real M 5.4DSP)
 `<Route>` contains one `<R>` block per routing matrix in the DSP signal chain. Each `<R>` is an

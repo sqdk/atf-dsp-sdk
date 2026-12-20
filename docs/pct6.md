@@ -20,7 +20,7 @@ on top.
 2. **`Setup` model.**
    - `Setup.load(path)` → decrypt + parse; `Setup.from_xml(bytes)` parses decrypted XML.
    - `Setup.metadata` (`SetupMetadata`): `pid` (`<ATF Dev>` — the tool's INTERNAL device
-     id, e.g. 50; **not** the USB PID), `version` (`V`), `filename` (`FN`), `outs`, `ins`,
+     id, e.g. 41; **not** the USB PID), `version` (`V`), `filename` (`FN`), `outs`, `ins`,
      plus every root attribute in `.raw`.
    - `Setup.outputs` / `Setup.inputs` (`Channel`): `index`, `name` (friendly text label if
      the setup carries one — the shipped sample carries none), `name_code` (`CN`),
@@ -38,8 +38,8 @@ on top.
 
 3. **`Device.apply_setup(setup, dry_run=True, force=False)`** (also `pct6.apply_setup`).
    Maps setup outputs/inputs onto the device channel model **by index → letter** and
-   writes **gain + peaking EQ** through the hardware-confirmed typed API (crossover/delay/
-   routing are gated encoders and are skipped here). Safety:
+   writes the DSP-backed fields: gain/mute (incl. output polarity sign and input gain),
+   peaking EQ, whole-EQ bypass, delays, crossover stages, and routing cells. Safety:
    - `dry_run=True` (default) never transmits to real hardware. On a dry-run link the 0x03
      SafeLoad frames are still *built* (inspect `device.link.sent`); on a real link it is
      plan-only. A real apply is the explicit `dry_run=False` opt-in and snapshots the gain
@@ -75,6 +75,6 @@ setup.save("copy.pct6")
 # dry-run apply onto a (dry-run) device — no hardware
 dev = Device(link=Link(dry_run=True), param_map=ParamMap.load("MatchM54DSP"),
              model="MATCH M 5.4DSP")
-res = dev.apply_setup(setup, dry_run=True, force=True)   # force: Dev=50 != device PID
+res = dev.apply_setup(setup, dry_run=True, force=True)   # force: Dev=41 != device PID
 print(res)                                                # ApplyResult(writes=..., frames=...)
 ```

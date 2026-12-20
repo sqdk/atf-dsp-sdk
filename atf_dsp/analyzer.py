@@ -34,9 +34,10 @@ cells (not the audio path), and the mechanism is hardware-confirmed. The read-on
 from __future__ import annotations
 
 import math
+import re
 import time
 from dataclasses import dataclass, field
-from typing import List, Optional, Sequence
+from typing import Dict, List, Optional, Sequence
 
 from atf_dsp import encoding
 from atf_dsp.device import Device
@@ -56,6 +57,55 @@ INPUT_LEVEL_RESET = "MOD_INPUT_LEVEL_RESETHOLD_ALG0_DCINPALG145X21VALUE"        
 
 DBFS_FLOOR = -144.0
 DEFAULT_FS = encoding.DEFAULT_FS  # 48000
+
+
+def resolve_analyzer_names(param_map=None) -> Dict[str, object]:
+    """Resolve the model's INPUTRTA / input-level param names from its ParamMap.
+
+    The M 5.4DSP constants above are the fallback for clients without a ParamMap. Models
+    differ in the readback/level-meter suffixes and in the NXMINPUTRTA tap count (M 5.4DSP:
+    4 taps; V EIGHT ULTIMATE: 14 taps); the mechanism and the INPUTRTAFILTER target-coeff
+    family are the same."""
+    out: Dict[str, object] = {
+        "readback": RBINPUTRTA1,
+        "filter_base": FILTER1_TARGB2_BASE,
+        "taps": list(NXMINPUTRTA_VOL),
+        "input_peak": INPUT_LEVEL_PEAK,
+        "input_select": INPUT_LEVEL_SELECT,
+        "input_reset": INPUT_LEVEL_RESET,
+    }
+    if param_map is None or not hasattr(param_map, "names"):
+        return out
+    names = list(param_map.names())
+    if not names:
+        return out
+    rb = [n for n in names if "INPUTRTA" in n and "RBINPUTRTA" in n and "READBACK" in n]
+    if rb:
+        out["readback"] = rb[0]
+    tar = sorted(n for n in names if "INPUTRTAFILTER" in n and "TARGB" in n)
+    base = [n for n in tar if n.endswith("TARGB210")]
+    if base:
+        out["filter_base"] = base[0]
+    elif tar:
+        out["filter_base"] = tar[0]
+    tap_rx = re.compile(r"MOD_INPUTRTA_NXMINPUTRTA_ALG\d+_.*VOL(\d{2})(\d{2})$")
+    taps = []
+    for n in names:
+        m = tap_rx.search(n)
+        if m:
+            taps.append((int(m.group(1)), int(m.group(2)), n))
+    if taps:
+        out["taps"] = [n for _, _, n in sorted(taps)]
+    peak = [n for n in names if n.startswith("MOD_INPUT_LEVEL_PEAKREADBACK")]
+    if peak:
+        out["input_peak"] = peak[0]
+    sel = [n for n in names if n.startswith("MOD_INPUT_LEVEL_CHANNELSELECT")]
+    if sel:
+        out["input_select"] = sel[0]
+    reset = [n for n in names if n.startswith("MOD_INPUT_LEVEL_RESETHOLD")]
+    if reset:
+        out["input_reset"] = reset[0]
+    return out
 
 # The exe uses a host QVector of points; we default to a log sweep. NOT the tool's exact list.
 DEFAULT_F_LOW = 20.0
@@ -143,21 +193,23 @@ class InputAnalyzer:
 
     def __init__(self, device: Device) -> None:
         self.device = device
+        self.names = resolve_analyzer_names(getattr(device, "params", None))
+        self.taps: List[str] = list(self.names["taps"])
 
     # -- read-only probes (side-effect free) ------------------------------
     def read_level(self, floor: float = DBFS_FLOOR) -> Optional[float]:
-        """Read RBINPUTRTA1 once → dBFS (the RMS out of the analysis chain, at the filter's
-        current tuning). Side-effect-free (``0x02`` read)."""
-        return self._read_dbfs(RBINPUTRTA1, floor)
+        """Read the RTA readback once → dBFS (the RMS out of the analysis chain, at the
+        filter's current tuning). Side-effect-free (``0x02`` read)."""
+        return self._read_dbfs(str(self.names["readback"]), floor)
 
     def read_level_linear(self) -> Optional[float]:
-        """Read RBINPUTRTA1 once → linear 8.24 magnitude (side-effect-free)."""
-        return self._read_linear(RBINPUTRTA1)
+        """Read the RTA readback once → linear 8.24 magnitude (side-effect-free)."""
+        return self._read_linear(str(self.names["readback"]))
 
     def read_input_peak(self, floor: float = DBFS_FLOOR) -> Optional[float]:
-        """Read the *separate* broadband input LEVEL meter (INPUT_LEVEL PEAKREADBACK) → dBFS.
-        Side-effect-free; this is the input level bar, not the analyzer spectrum."""
-        return self._read_dbfs(INPUT_LEVEL_PEAK, floor)
+        """Read the *separate* broadband input LEVEL meter → dBFS. Side-effect-free; this is
+        the input level bar, not the analyzer spectrum."""
+        return self._read_dbfs(str(self.names["input_peak"]), floor)
 
     # -- writes (un-gated; analyzer probe cells, hw-validated mechanism) ------
     def select_input(self, taps: Sequence[int]) -> None:
@@ -166,7 +218,7 @@ class InputAnalyzer:
         Un-gated (hw-validated 2026-08-29; writes only the analyzer's probe cells). Tap switching is
         hardware-confirmed; the exact tap→input-LETTER mapping is only grouped (0/1 = front pair) —
         not pinned per letter. ``taps`` are mixer cell indices 0..3 (VOL0000..0003)."""
-        for i, name in enumerate(NXMINPUTRTA_VOL):
+        for i, name in enumerate(self.taps):
             raw = encoding.UNITY if i in taps else 0
             self.device.write_param(name, encoding.to_bytes_be(raw), safeload=True)
 
@@ -176,7 +228,7 @@ class InputAnalyzer:
         the device's processing rate so the bandpass centres correctly on 96/192 kHz firmware."""
         coeffs = bandpass_coeffs(f0, q=q, fs=self.device.fs if fs is None else fs)
         data = b"".join(encoding.to_bytes_be(c) for c in coeffs)
-        self.device.write_param(FILTER1_TARGB2_BASE, data, safeload=True)
+        self.device.write_param(str(self.names["filter_base"]), data, safeload=True)
 
     def sweep(self, freqs: Optional[Sequence[float]] = None, *, q: float = DEFAULT_Q,
               fs: Optional[int] = None, settle: Optional[float] = None, floor: float = DBFS_FLOOR,
@@ -194,7 +246,7 @@ class InputAnalyzer:
         for f0 in pts:
             self.tune(f0, q=q, fs=fs)
             sleep((settle if settle is not None else settle_ms(f0)) / 1000.0)
-            lin = self._read_linear(RBINPUTRTA1)
+            lin = self._read_linear(str(self.names["readback"]))
             lin = 0.0 if lin is None else lin
             out_lin.append(lin)
             out_db.append(linear_to_dbfs(lin, floor))

@@ -30,11 +30,12 @@ HALF = 0x00800000  # 0.5 in 8.24 → -6.02 dBFS
 class FakeDevice:
     """Minimal Device stand-in keyed by param NAME (what analyzer passes)."""
 
-    def __init__(self, reads=None, fs=48000):
+    def __init__(self, reads=None, fs=48000, params=None):
         # reads: {name: bytes}  (constant per name)
         self.reads = dict(reads or {})
         self.writes = []  # list of (name, bytes, safeload)
         self.fs = fs      # analyzer defaults its bandpass fs to the device rate
+        self.params = params
 
     def read_param(self, name, nbytes=4):
         return self.reads.get(name, b"\x00\x00\x00\x00")[:nbytes]
@@ -154,3 +155,36 @@ def test_analyzer_param_names_resolve_on_m54dsp():
     assert [pm.get(n) for n in analyzer.NXMINPUTRTA_VOL] == [4940, 4941, 4942, 4943]
     assert pm.get(analyzer.INPUT_LEVEL_PEAK) == 4944
     assert pm.get(analyzer.INPUT_LEVEL_SELECT) == 8541
+
+
+def test_analyzer_names_resolve_from_param_map_per_model():
+    m54 = analyzer.resolve_analyzer_names(ParamMap.load("MatchM54DSP"))
+    assert m54["readback"] == analyzer.RBINPUTRTA1
+    assert m54["filter_base"] == analyzer.FILTER1_TARGB2_BASE
+    assert len(m54["taps"]) == 4
+    v8pm = ParamMap.load("HelixVEightDSPUltimate")
+    v8 = analyzer.resolve_analyzer_names(v8pm)
+    assert v8["readback"] == "MOD_INPUTRTA_RBINPUTRTA1_READBACKALGNEWSIGMA3004VALUE"
+    assert v8["filter_base"] == "MOD_INPUTRTA_INPUTRTAFILTER1_ALG0_EQS300MULTIDPSWSLEWALG1TARGB210"
+    assert v8pm.get(v8["filter_base"]) == 43748
+    assert v8["input_peak"] == "MOD_INPUT_LEVEL_PEAKREADBACK_ALG0_READBACKALGNEWSIGMA30013VALUE"
+    assert len(v8["taps"]) == 14
+    assert v8["taps"][0].endswith("VOL0000") and v8["taps"][-1].endswith("VOL0013")
+
+
+def test_v8_analyzer_uses_resolved_names_and_all_taps():
+    pm = ParamMap.load("HelixVEightDSPUltimate")
+    rb = "MOD_INPUTRTA_RBINPUTRTA1_READBACKALGNEWSIGMA3004VALUE"
+    peak = "MOD_INPUT_LEVEL_PEAKREADBACK_ALG0_READBACKALGNEWSIGMA30013VALUE"
+    dev = FakeDevice({rb: to_bytes_be(HALF), peak: to_bytes_be(UNITY)}, params=pm)
+    an = InputAnalyzer(dev)
+    assert an.read_level() == pytest.approx(-6.0206, abs=1e-3)
+    assert an.read_input_peak() == pytest.approx(0.0)
+    an.select_input([3])
+    tap_writes = {w[0]: w[1] for w in dev.writes if w[0] in an.taps}
+    assert len(tap_writes) == 14
+    assert tap_writes[an.taps[3]] == to_bytes_be(UNITY)
+    assert tap_writes[an.taps[0]] == to_bytes_be(0)
+    dev.writes.clear()
+    an.sweep([1000.0], sleep=lambda s: None)
+    assert dev.writes[0][0] == "MOD_INPUTRTA_INPUTRTAFILTER1_ALG0_EQS300MULTIDPSWSLEWALG1TARGB210"

@@ -6,6 +6,7 @@ write <name|addr> <hex>. Writes support --dry-run.
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 from typing import Optional
 
@@ -94,25 +95,56 @@ def cmd_write(args: argparse.Namespace) -> int:
 
 def _readonly_probe(dev) -> "object":
     """A no-write reachability + read/decode smoke test: identify, current setup, and each
-    output's current gain (exercises the read + decode path without changing anything)."""
+    output's current gain (exercises the read + decode path without changing anything).
+
+    Checks are real: an empty identify response, a missing setup number, or a short/empty
+    gain read is a FAIL. A raw gain cell of 0 is a valid MUTED state (PASS, distinct from a
+    failed read) because gain and mute share one cell."""
+    from atf_dsp import encoding
     from atf_dsp.validate import Report
+
     rep = Report(direction="Read-only probe (no writes)")
     try:
         ident = dev.identify()
-        rep.add("identify", bool(ident), "response", getattr(ident, "firmware", "ok") or "ok")
+        raw = getattr(ident, "raw", b"") or b""
+        fw = getattr(ident, "firmware", None)
+        model = getattr(ident, "model", None)
+        ok = bool(raw) or bool(fw) or bool(model)
+        detail = fw or model or (f"raw {len(raw)} bytes" if raw else "empty identity response")
+        rep.add("identify", ok, "non-empty identify response", detail)
     except Exception as exc:  # noqa: BLE001 - report, don't crash the probe
-        rep.add("identify", False, "response", f"error: {exc}")
+        rep.add("identify", False, "non-empty identify response", f"error: {exc}")
     try:
-        rep.add("get-setup", True, "1..N", dev.get_setup())
+        setup = dev.get_setup()
+        ok = isinstance(setup, int) and 1 <= setup <= 10
+        rep.add("get-setup", ok, "1..10", setup)
     except Exception as exc:  # noqa: BLE001
-        rep.add("get-setup", False, "1..N", f"error: {exc}")
+        rep.add("get-setup", False, "1..10", f"error: {exc}")
     try:
-        for letter in dev.model.output_letters:
-            g = dev.model.output(letter).gain_db()
-            rep.add(f"read output {letter} gain", True, "dB or muted",
-                    "muted/0 dB" if g is None else round(g, 2))
+        letters = list(dev.model.output_letters)
     except Exception as exc:  # noqa: BLE001
-        rep.add("read output gains", False, "dB", f"error: {exc}")
+        rep.add("read output gains", False, "dB or muted", f"error: {exc}")
+        return rep
+    if not letters:
+        rep.add("read output gains", False, "at least one output", "none")
+    for letter in letters:
+        control = f"read output {letter} gain"
+        try:
+            ref = dev.model.output(letter).resolve_gain()
+            data = dev.read_param(ref.name, nbytes=4)
+            if not data or len(data) < 4:
+                rep.add(control, False, "4-byte raw gain cell",
+                        f"short read ({len(data) if data else 0} bytes)")
+                continue
+            raw = int.from_bytes(data[:4], "big", signed=True)
+            if raw == 0:
+                actual = "muted (raw 0)"
+            else:
+                lin = abs(encoding.from_fixed(raw))
+                actual = round(20.0 * math.log10(lin), 2) if lin > 0 else "muted (raw 0)"
+            rep.add(control, True, "dB or muted", actual)
+        except Exception as exc:  # noqa: BLE001
+            rep.add(control, False, "dB or muted", f"error: {exc}")
     return rep
 
 

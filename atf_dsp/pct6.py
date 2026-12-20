@@ -19,8 +19,8 @@ This module carries three layers, kept deliberately separate:
    ``Routing``) — the structured model parsed from the ``<ATF>`` XML container.
 
 3. ``apply_setup`` — maps a parsed ``Setup`` onto a connected (or dry-run) ``Device``'s
-   channel model via the hardware-confirmed typed API (gain / EQ). See its docstring for
-   the device-PID match caveat.
+   channel model via the typed API (gain/mute, polarity, EQ, EQ bypass, delay, crossover,
+   routing). See its docstring for the device-PID match caveat.
 
 Nothing here reinvents DSP math: gain/EQ writes go through the confirmed encoders in
 :mod:`atf_dsp.encoding` / :mod:`atf_dsp.controls` / :mod:`atf_dsp.channels`.
@@ -183,10 +183,10 @@ FIL_XOVER_CHARACTERISTIC: Dict[int, str] = {9: "butterworth", 10: "butterworth",
 # CN (channel name/role) -> display name. Recovered from the PC-Tool exe: CN keys a
 # std::map<int, ChannelSetup> (builder FUN_005f0410 @0x5f0410, lookup @0x5ef5d0) whose
 # descriptor is composed as "[type] [position] [side] [band] [number]" (composer @0x5f3e30).
-# 53 entries; VALIDATED against the real UP-8BMW setup (inputs CN 1/2/14/15/26/27/38/39/54/55
-# all matched). CN 13 & 25 appear in v6.03.03-authored (migrated) setups but are ABSENT from the
-# analyzed v6.04.01 map (enum pruned between versions) — we don't assert a name for them
-# ("Unknown"). A CN not in this table -> "Not assigned".
+# 53 entries; validated against the real UP-8BMW setup and the PC-Tool 6.05 V EIGHT output
+# display (CN25/26 = Subwoofer 1/2). CN 13 appears in v6.03.03-authored (migrated) setups but
+# is ABSENT from the analyzed v6.04.01 map (enum pruned between versions) — we don't assert a
+# name for it ("Unknown (CN13)"). A CN not in this table -> "Not assigned".
 CN_NAMES: Dict[int, str] = {
     0: "Not assigned",
     1: "Front Left", 2: "Front Right",
@@ -201,8 +201,9 @@ CN_NAMES: Dict[int, str] = {
     18: "Rear Left Mid", 19: "Rear Right Mid",
     20: "Rear Left Low", 21: "Rear Right Low",
     22: "Rear Center", 23: "Rear Center High", 24: "Rear Center Low",
-    25: "Unknown (CN25)",  # absent from analyzed v6.04.01 map — not asserted
-    26: "Subwoofer 1", 27: "Subwoofer 2", 28: "Subwoofer 3", 29: "Subwoofer 4",
+    # PC-Tool 6.05 V EIGHT display confirmed CN25=Subwoofer 1 and CN26=Subwoofer 2
+    # (outputs 11/12 and 14 of the V EIGHT demo preset).
+    25: "Subwoofer 1", 26: "Subwoofer 2", 27: "Subwoofer 3", 28: "Subwoofer 4", 29: "Subwoofer 5",
     30: "Line In 1", 31: "Line In 2", 32: "Line In 3", 33: "Line In 4",
     34: "Line In 5", 35: "Line In 6", 36: "Line In 7", 37: "Line In 8",
     38: "Digital In Left", 39: "Digital In Right",
@@ -214,7 +215,7 @@ CN_NAMES: Dict[int, str] = {
     74: "Front Left Subwoofer", 75: "Front Right Subwoofer",
     76: "USB Left", 77: "USB Right",
 }
-CN_NAMES_UNKNOWN = frozenset({13, 25})    # present in migrated setups, absent from the analyzed map
+CN_NAMES_UNKNOWN = frozenset({13})    # present in migrated setups, absent from the analyzed map
 CN_NAMES_INFERRED = CN_NAMES_UNKNOWN      # backward-compat alias
 
 
@@ -249,6 +250,21 @@ def _level_to_db(level: Optional[float]) -> Optional[float]:
     if level is None or level <= 0:
         return None
     return 20.0 * math.log10(level)
+
+
+def _is_physical_output(oc: ET.Element) -> bool:
+    """True for an ``<OC>`` that is a physical output (not a virtual channel).
+
+    Robust across PC-Tool versions: V EIGHT virtuals have no HPi/LPi; migrated V TWELVE
+    virtuals carry placeholder HPi=0/LPi=0 with no <Fil> bands; physical outputs carry
+    non-zero HPi/LPi (or at least a full filter list including crossover stages)."""
+    hp = _as_int(oc.get("HPi"))
+    lp = _as_int(oc.get("LPi"))
+    if hp is not None and hp != 0:
+        return True
+    if lp is not None and lp != 0:
+        return True
+    return len(oc.findall("Fil")) > 30
 
 
 @dataclass
@@ -389,7 +405,7 @@ class SetupMetadata:
     """The ``<ATF>`` root attributes.
 
     ``pid`` holds the ``Dev`` attribute — the PC-Tool's INTERNAL device-type id (e.g. 29
-    for the MATCH M 5.4DSP, 50 for the UP 8BMW). This is NOT the USB PID (0x2008 for the
+    for the MATCH M 5.4DSP, 41 for the UP 8BMW, 44 for the V EIGHT DSP ULTIMATE). This is NOT the USB PID (0x2008 for the
     M 5.4DSP): the two are different number spaces (see :data:`atf_dsp.models.DEV_IDS` vs
     ``PID_MODELS``). The device-match check in :func:`apply_setup` compares this ``Dev``
     against the connected device's OWN internal ``Dev`` id (``dev_id_for_model``), never
@@ -454,15 +470,19 @@ class Setup:
             raise Pct6Error(f"unexpected XML root <{root.tag}>; expected <ATF>")
         metadata = SetupMetadata.from_root(root)
         # <OC> holds BOTH virtual channels and physical outputs, virtuals first. Discriminate by
-        # crossover presence: physical outputs carry HPi/LPi slots; virtual channels do not.
-        # (hw-confirmed: M54 = 9 virtual + 9 output; UP-8BMW = 11 virtual + 9 output — so the split
+        # a physical-output crossover signature: real outputs carry HPi/LPi slots (normally
+        # non-zero sentinels / indices) and a full filter list; virtual channels have no HPi/LPi
+        # (V EIGHT / newer V TWELVE) — EXCEPT older/migrated setups that stamp a placeholder
+        # HPi=0 LPi=0 with no filters on every virtual OC. So classify as output only when a
+        # crossover index is non-zero OR the OC carries >30 filter bands.
+        # (hw-confirmed: M54 = 9 virtual + 9 output; UP-8BMW = 11 virtual + 9 output — the split
         # is NOT simply OUTS/2.)
         virtuals: List[Channel] = []
         outputs: List[Channel] = []
         for el in root.findall("OC"):
-            if el.get("HPi") is not None:        # physical output (has a crossover)
+            if _is_physical_output(el):
                 outputs.append(Channel.from_element(el, len(outputs), "output"))
-            else:                                # virtual (tuning) channel
+            else:
                 virtuals.append(Channel.from_element(el, len(virtuals), "virtual"))
         inputs = [Channel.from_element(el, i, "input")
                   for i, el in enumerate(root.findall("IC"))]
@@ -615,7 +635,7 @@ def _read_eq_bands_xml(device: "Device", resolve, count: int,
 
 def _oc_el(cn: int, gain_lin: float, eq_els: List["ET.Element"], *, on: int,
           finit: int, hp_lp: Optional[Tuple[int, int]] = None,
-          delay_samples: int = 0, cinv: int = 0) -> "ET.Element":
+          delay_samples: int = 0, cinv: int = 0, emit_vol: bool = True) -> "ET.Element":
     """Build one ``<OC>`` (virtual or physical output) matching the REAL PC-Tool schema
     for a POPULATED channel (verified against a real M 5.4DSP ``.pct6``).
 
@@ -657,7 +677,8 @@ def _oc_el(cn: int, gain_lin: float, eq_els: List["ET.Element"], *, on: int,
     # represents mute via a separate flag while keeping Vol L at the display gain — which we
     # can't recover from a muted cell — so fall back to unity (0 dB) rather than 0. (Mute is
     # therefore not round-tripped by from_device; documented limitation.)
-    ET.SubElement(el, "Vol", {"L": f"{(abs(gain_lin) if gain_lin != 0 else 1.0):.6f}"})  # magnitude; sign=polarity(CINV)
+    if emit_vol:
+        ET.SubElement(el, "Vol", {"L": f"{(abs(gain_lin) if gain_lin != 0 else 1.0):.6f}"})  # magnitude; sign=polarity(CINV)
     ET.SubElement(el, "T", {"PM": "1", "P": "0", "T": str(int(delay_samples))})
     ET.SubElement(el, "CHS", {"LATERAL": "0", "LONG": "0"})
     return el
@@ -721,11 +742,17 @@ def _from_device(device: "Device") -> "Setup":
 
     virtual_els: List[ET.Element] = []
     for vc in model.virtuals():
-        gain = _read_gain_lin(device, vc.resolve_gain().name)
+        gain: Optional[float]
+        try:
+            gain = _read_gain_lin(device, vc.resolve_gain().name)
+        except Exception:
+            gain = None                     # virtual has no VCP gain cell (e.g. V EIGHT O/P)
         n = vc.eq_band_count
         eq = _read_eq_bands_xml(device, vc.resolve_eq_band, min(n, len(graphic) or n), graphic)
         # ON = the virtual's slot index in the OUTS space (virtuals lead: 0..N-1).
-        virtual_els.append(_oc_el(0, gain, eq, on=len(virtual_els), finit=len(eq)))
+        virtual_els.append(_oc_el(0, gain if gain is not None else 1.0, eq,
+                                  on=len(virtual_els), finit=len(eq),
+                                  emit_vol=gain is not None))
 
     n_virtual = len(virtual_els)
     output_els: List[ET.Element] = []
@@ -805,7 +832,15 @@ def _from_device(device: "Device") -> "Setup":
     # VIRTUAL->OUTPUT block. Block order + dims + G-orientation confirmed against a real M54 file.
     route_el = ET.Element("Route")
     ridx = 0
-    for name in ("input_to_virtual", "digital_to_virtual", "virtual_to_output"):
+    # Export matrices in overlay/model order (matches the PC-Tool <R> block order per model);
+    # fall back to the M 5.4DSP triple when an overlay has no routing block.
+    try:
+        route_names = list(model.routing._matrices.keys())
+    except Exception:
+        route_names = []
+    if not route_names:
+        route_names = ["input_to_virtual", "digital_to_virtual", "virtual_to_output"]
+    for name in route_names:
         mtx = getattr(model.routing, name, None)
         if mtx is None:
             continue
@@ -852,9 +887,9 @@ class ApplyResult:
     """Outcome of :func:`apply_setup`: what was written vs skipped (and why)."""
 
     executed: bool               # did we actually emit writes (vs plan-only)?
-    writes: int                  # number of successful control writes emitted
+    writes: int                  # control writes planned (plan-only) or emitted (executed)
     skipped: int                 # channel-level writes skipped (unresolved / gated)
-    frames: int                  # number of link frames produced (dry-run capture)
+    frames: int                  # number of link frames produced (dry-run capture / live TX)
     pid_setup: Optional[int]
     pid_device: Optional[int]
 
@@ -867,13 +902,17 @@ class PidMismatchError(RuntimeError):
 def plan_setup_writes(device: "Device", setup: Setup):
     """Compute the (param_name, value_bytes) writes a Setup maps to, WITHOUT emitting them.
 
-    The single source of truth for what an apply touches: gain/mute (confirmed encoders)
-    and peaking EQ bands (confirmed). Delay/crossover/routing are gated encoders and are
-    deliberately skipped here. Returns ``(writes, skipped)`` where *writes* is a list of
-    ``(name, bytes)`` and *skipped* counts channel-level items that could not be resolved.
+    The single source of truth for what an apply touches. Covers the DSP-backed fields in
+    the .pct6 model: shared gain/mute cells (outputs, virtuals, inputs; polarity via the
+    gain-cell sign), output/virtual EQ bypass, peaking EQ bands (output, virtual, input),
+    output delays, output crossovers (HP/LP stages), and routing-matrix cells. Returns
+    ``(writes, skipped)`` where *writes* is a list of ``(name, bytes)`` and *skipped*
+    counts channel-level items that could not be resolved.
     """
     from atf_dsp import encoding
-    from atf_dsp.channels import ChannelModelError
+    from atf_dsp.channels import (
+        ChannelModelError, EQ_ACTIVE_INDEX, EQ_BYPASS_INDEX, _XOVER_Q, _XOVER_STAGES,
+    )
 
     model = device.model
     writes: List[Tuple[str, bytes]] = []
@@ -886,16 +925,32 @@ def plan_setup_writes(device: "Device", setup: Setup):
         except ChannelModelError:
             skipped += 1
             return
-        # gain / mute (shared OUTPUTMUTE/VCP gain cell); inputs only carry a mute cell.
+        # gain / mute (shared OUTPUTMUTE/VCP/INPUTGAIN cell); outputs/virtuals use sign for polarity.
         try:
             if hasattr(target, "resolve_gain"):
                 gref = target.resolve_gain()
-                raw = 0 if ch.mute else encoding.gain_db_to_raw(ch.gain_db if ch.gain_db is not None else 0.0)
+                unassigned_output = (ch.kind == "output" and ch.assigned is False)
+                if ch.mute or unassigned_output:
+                    raw = 0
+                else:
+                    mag = encoding.gain_db_to_raw(ch.gain_db if ch.gain_db is not None else 0.0)
+                    # Polarity lives in the sign of the shared gain/mute cell; .pct6 carries it
+                    # in CINV (0 normal / 1 inverted).
+                    inverted = bool(_as_bool(ch.raw.get("CINV")))
+                    raw = -mag if inverted else mag
                 writes.append((gref.name, encoding.to_bytes_be(raw)))
             elif ch.mute:
                 writes.append((target.resolve_mute().name, encoding.to_bytes_be(0)))
         except (ChannelModelError, ValueError, AttributeError):
             skipped += 1
+        # whole-EQ bypass (mono-mux; non-destructive)
+        if ch.eq_bypass is not None and not getattr(target, "pass_through", False):
+            try:
+                bref = target.resolve_eq_bypass()
+                idx = EQ_BYPASS_INDEX if ch.eq_bypass else EQ_ACTIVE_INDEX
+                writes.append((bref.name, encoding.to_bytes_be(idx)))
+            except (ChannelModelError, ValueError, AttributeError):
+                skipped += 1
         # EQ bands (peaking only)
         for i, band in enumerate(ch.eq_bands):
             if i >= band_limit or band.bypass or band.kind != "peaking":
@@ -906,6 +961,46 @@ def plan_setup_writes(device: "Device", setup: Setup):
                 writes.append((ref.base, b"".join(encoding.to_bytes_be(c) for c in coeffs)))
             except (ChannelModelError, ValueError):
                 skipped += 1
+        # output delay (integer samples in <T T=...>) and crossover stages
+        if hasattr(target, "resolve_delay"):
+            try:
+                raw_delay = ch.delay_raw or {}
+                dkey = next((k for k in ("T", "D", "d") if k in raw_delay), None)
+                if dkey is not None:
+                    samples = int(float(raw_delay[dkey]))
+                    writes.append((target.resolve_delay().name,
+                                   encoding.to_bytes_be(samples & 0xFFFFFFFF)))
+            except (ChannelModelError, ValueError, TypeError, AttributeError):
+                skipped += 1
+        if hasattr(target, "resolve_crossover") and getattr(target, "has_crossover", True):
+            try:
+                xo = ch.crossover_bands()
+            except Exception:
+                xo = {"highpass": None, "lowpass": None}
+            for kind in ("highpass", "lowpass"):
+                band = xo.get(kind)
+                active = (band is not None and not band.bypass
+                          and abs(band.gain_db) >= 1.0 and band.raw_type in FIL_XOVER_CHARACTERISTIC)
+                char = FIL_XOVER_CHARACTERISTIC.get(band.raw_type) if active else None
+                slope = abs(int(round(band.gain_db))) if active else 0
+                qs: List[float] = []
+                if active and char in _XOVER_Q and slope in _XOVER_Q[char]:
+                    qs = list(_XOVER_Q[char][slope])
+                elif active:
+                    # Unknown characteristic/slope: leave the section untouched rather than guess.
+                    skipped += 1
+                    continue
+                for pos, _stage in enumerate(_XOVER_STAGES[kind]):
+                    try:
+                        ref = target.resolve_crossover(kind, pos)
+                        if pos < len(qs):
+                            coeffs = encoding.biquad_rbj(kind, band.freq, qs[pos], 0.0, fs=device.fs)
+                        else:
+                            coeffs = [0, 0, encoding.UNITY, 0, 0]
+                        writes.append((ref.base, b"".join(encoding.to_bytes_be(c) for c in coeffs)))
+                    except (ChannelModelError, ValueError):
+                        skipped += 1
+                        break
 
     try:
         virt_keys = [v.key for v in model.virtuals()]
@@ -929,14 +1024,49 @@ def plan_setup_writes(device: "Device", setup: Setup):
     in_letters = model.input_letters
     for ch in setup.inputs:
         if ch.index >= len(in_letters):
-            # Inputs beyond the physical line inputs are DIGITAL sources (Digital L/R) with
-            # no tunable DSP params — nothing to write. Only flag as skipped (a genuinely
-            # lost mapping) if such a channel actually carries writable content.
-            if ch.eq_bands or ch.mute:
+            # Inputs beyond the physical line inputs are DIGITAL/AUX/USB sources; only flag
+            # skipped (a genuinely lost mapping) if such a channel carries writable content.
+            if ch.eq_bands or ch.mute or ch.gain_db is not None:
                 skipped += 1
             continue
         letter = in_letters[ch.index]
         _plan_channel(lambda l=letter: model.input(l), ch, model.input(letter).eq_band_count)
+
+    # routing: pair overlay/model matrices with .pct6 <R> blocks (same block order, else dims).
+    try:
+        matrices = list(model.routing._matrices.values()) if model.routing else []
+    except Exception:
+        matrices = []
+    blocks = list(setup.routing.blocks)
+    used_blocks: set = set()
+    for mi, mtx in enumerate(matrices):
+        rows, cols = mtx.dims
+        block_idx = None
+        if mi < len(blocks) and mi not in used_blocks:
+            cand = blocks[mi]
+            if cand.ins == cols and cand.outs == rows:
+                block_idx = mi
+        if block_idx is None:
+            for bi, cand in enumerate(blocks):
+                if bi not in used_blocks and cand.ins == cols and cand.outs == rows:
+                    block_idx = bi
+                    break
+        if block_idx is None:
+            continue
+        used_blocks.add(block_idx)
+        block = blocks[block_idx]
+        for r in range(rows):
+            for c in range(cols):
+                try:
+                    name = mtx.template.format(row=f"{r:02d}", col=f"{c:02d}")
+                except (KeyError, ValueError):
+                    skipped += 1
+                    continue
+                if name not in model.params:
+                    skipped += 1
+                    continue
+                lin = block.gains.get(f"G{r * cols + c}", 0.0)
+                writes.append((name, encoding.to_bytes_be(encoding.to_fixed(lin))))
 
     return writes, skipped
 
@@ -948,7 +1078,8 @@ def apply_setup(
     force: bool = False,
 ) -> ApplyResult:
     """Map ``setup``'s per-channel values onto ``device``'s channel model and write them
-    through the hardware-CONFIRMED typed API (gain + EQ; delay/crossover/routing skipped).
+    through the typed API (gain/mute + polarity, peaking EQ, whole-EQ bypass, delay,
+    crossover stages, and routing matrices).
 
     Safety model:
       * ``dry_run=True`` (DEFAULT) never transmits to real hardware. If the device's link
@@ -984,27 +1115,29 @@ def apply_setup(
         )
 
     link = device.link
-    # Execute when the link is a safe dry-run link, or when the caller opted into a real apply.
-    execute = link.dry_run or (not dry_run)
+    # Always compute the plan first: dry_run=True on a REAL link must report what WOULD be
+    # written (README: result.writes = "writes planned") without transmitting anything.
+    writes, skipped = plan_setup_writes(device, setup)
     result = ApplyResult(
-        executed=execute, writes=0, skipped=0, frames=0,
+        executed=False, writes=len(writes), skipped=skipped, frames=0,
         pid_setup=pid_setup, pid_device=pid_device,
     )
-    if not execute:
-        return result
 
-    writes, skipped = plan_setup_writes(device, setup)
-    result.skipped = skipped
-    frames_before = len(link.sent)
-
-    if not dry_run:
-        # LIVE: snapshot -> write-all -> readback-verify -> restore-on-fail.
-        device.write_verified(writes, snapshot=True, verify=True)
-    else:
-        # Dry-run: emit each write (SafeLoad 0x03) so frames can be inspected; no verify.
+    if dry_run:
+        if not link.dry_run:
+            # REAL link + dry_run: plan-only, never call write_param / transmit.
+            return result
+        # Dry-run link: emit each write (SafeLoad 0x03) so frames can be inspected; no verify.
+        frames_before = len(link.sent)
         for name, value in writes:
             device.write_param(name, value, safeload=True)
+        result.executed = True
+        result.frames = len(link.sent) - frames_before
+        return result
 
-    result.writes = len(writes)
+    # LIVE apply: snapshot -> write-all -> readback-verify -> restore-on-fail.
+    frames_before = len(link.sent)
+    device.write_verified(writes, snapshot=True, verify=True)
+    result.executed = True
     result.frames = len(link.sent) - frames_before
     return result

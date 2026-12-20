@@ -7,6 +7,7 @@ channel model. All offline — no hardware, no vendor file committed.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -26,8 +27,9 @@ from atf_dsp.pct6 import (
 )
 from atf_dsp.transport import Link, parse_frames
 
-SAMPLE = (Path(__file__).resolve().parents[2]
-          / "extracted/app/setups/UP_8BMW_PP-BMW1_7Hifi_Basic.pct6")
+SAMPLE = Path(os.environ.get("ATF_DSP_SDK_SAMPLE")
+              or (Path(__file__).resolve().parents[2]
+                  / "extracted/app/setups/UP_8BMW_PP-BMW1_7Hifi_Basic.pct6"))
 
 pytestmark = pytest.mark.skipif(not SAMPLE.exists(), reason="vendor sample .pct6 not present")
 
@@ -55,8 +57,8 @@ def test_codec_roundtrip_is_exact():
 # --- metadata ---------------------------------------------------------------
 def test_metadata(setup: Setup):
     md = setup.metadata
-    assert md.pid == 50               # <ATF Dev="50"> — internal device id (NOT the USB PID)
-    assert md.version == "6.03.03"
+    assert md.pid == 41               # <ATF Dev="41"> — internal device id (NOT the USB PID)
+    assert md.version == "6.01.06"
     assert md.outs == 20 and md.ins == 10
     # <OC> splits into virtual (no crossover) + physical outputs (carry HPi/LPi).
     # UP-8BMW: 11 virtual + 9 output = 20 (NOT OUTS/2).
@@ -98,21 +100,22 @@ def test_gain_from_level(setup: Setup):
 
 
 def test_mt_is_assigned_not_mute(setup: Setup):
-    """MT reflects channel ASSIGNMENT (populated), not mute. Real unassigned outputs
-    (CN=0) carry MT=0; assigned ones MT=1. Mute lives in the <Vol L> level."""
+    """MT reflects channel ASSIGNMENT (populated), not mute. Assigned channels carry
+    MT=1; unassigned CN=0 channels carry MT=0 or omit the attribute. Mute lives in the
+    <Vol L> level."""
     for ch in (*setup.virtuals, *setup.outputs):
         if ch.name_code == 0:
-            assert ch.assigned is False        # CN=0 -> unassigned -> MT=0
+            assert not ch.assigned          # CN=0 -> unassigned (False or absent/None)
         else:
-            assert ch.assigned is True         # a real role -> assigned -> MT=1
+            assert ch.assigned is True      # a real role -> assigned -> MT=1
     # inputs carry MT=0 (the assigned flag is an output concept)
     assert all(ic.assigned is False for ic in setup.inputs)
 
 
 def test_channel_names_from_cn(setup: Setup):
     # Names resolve from the CN role code via the exe-recovered CN_NAMES table.
-    # UP-8BMW inputs (validated ground truth): CN 1/2=Front L/R, 14/15=Rear L/R,
-    # 26/27=Subwoofer 1/2, 38/39=Digital In L/R, 54/55=AUX In L/R 1.
+    # UP-8BMW inputs: CN 1/2=Front L/R, 14/15=Rear L/R, 38/39=Digital In L/R,
+    # 54/55=AUX In L/R 1. CN 25/26=Subwoofer 1/2 confirmed from PC-Tool 6.05 V EIGHT UI.
     by_cn = {ic.name_code: ic.name for ic in setup.inputs}
     assert by_cn.get(1) == "Front Left" and by_cn.get(2) == "Front Right"
     assert by_cn.get(38) == "Digital In Left" and by_cn.get(39) == "Digital In Right"
@@ -121,8 +124,9 @@ def test_channel_names_from_cn(setup: Setup):
         assert ic.name == CN_NAMES.get(ic.name_code)
         assert ic.name is not None
     # codes present in migrated setups but absent from the analyzed map are flagged "Unknown"
-    assert CN_NAMES_UNKNOWN == {13, 25}
-    assert CN_NAMES[13] == "Unknown (CN13)" and CN_NAMES[25] == "Unknown (CN25)"
+    assert CN_NAMES_UNKNOWN == {13}
+    assert CN_NAMES[13] == "Unknown (CN13)"
+    assert CN_NAMES[25] == "Subwoofer 1" and CN_NAMES[26] == "Subwoofer 2"
 
 
 def test_crossover_indices_resolve(setup: Setup):
@@ -167,7 +171,7 @@ def _dry_device() -> Device:
 
 def test_apply_refuses_on_dev_id_mismatch(setup: Setup):
     dev = _dry_device()
-    # Sample Dev=50 (UP 8BMW) vs the M 5.4DSP's INTERNAL Dev id 29 -> clean refusal.
+    # Sample Dev=41 (UP 8BMW) vs the M 5.4DSP's INTERNAL Dev id 29 -> clean refusal.
     # (Both are PC-Tool internal ids in the SAME number space — NOT the USB PID.)
     with pytest.raises(PidMismatchError):
         dev.apply_setup(setup, dry_run=True)
