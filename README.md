@@ -327,7 +327,7 @@ V EIGHT DSP ULTIMATE**, store the running tuning directly over USB:
 
 ```sh
 atf-dsp-sdk store-setup 4 --template 2 --name Measurement
-atf-dsp-sdk slot-info 4
+atf-dsp-sdk list-setups
 atf-dsp-sdk set-setup 4
 ```
 

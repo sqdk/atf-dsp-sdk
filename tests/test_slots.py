@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from atf_dsp import Device, Setup, SetupSlotImage
+from atf_dsp.cli import main
 from atf_dsp.protocol import encode_file_read, encode_file_write
 from atf_dsp.slots import _decode_words, _encode_words, _metadata
 
@@ -47,6 +48,35 @@ def image(name, value=1):
 def test_setup_file_frames():
     assert encode_file_read(0x05, 2, 0x80, 200) == bytes.fromhex("1e008005c80200")
     assert encode_file_write(0x06, 2, 0, b"\x01") == bytes.fromhex("1f0000060102000001")
+
+
+def test_list_setups_reads_labels_without_loading_images(monkeypatch, capsys):
+    link = FlashLink()
+    link.close = lambda: None
+    link.files[6, 0] = bytearray(b"\x01")
+    link.files[6, 1] = bytearray(b"\x01")
+    link.files[5, 0] = bytearray(b"\x00\x01" + b" " * 16)
+    link.files[5, 1] = bytearray(b"\x00\x01" + b"Measurement".ljust(16))
+    command = link.command
+    requests = []
+
+    def record(request, read_timeout=0.3):
+        requests.append(request)
+        return command(request, read_timeout)
+
+    link.command = record
+    monkeypatch.setattr(Device, "connect", lambda **kwargs: Device(link))
+    assert main(["list-setups", "--port", "/dev/test"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "slot 1: (unnamed) [active]", "slot 2: Measurement",
+        *(f"slot {n}: empty" for n in range(3, 11)),
+    ]
+    assert [request for request in requests if request[0] == 0x1E] == [
+        encode_file_read(kind, index, offset, count)
+        for index in range(10)
+        for kind, offset, count in ([(6, 0, 1), (5, 2, 16)] if index < 2 else [(6, 0, 1)])
+    ]
+    assert not link.writes
 
 
 def test_setup_slot_round_trip_and_guards():

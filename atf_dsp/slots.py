@@ -117,6 +117,10 @@ def _metadata(setup: Setup, name: str) -> bytes:
     return _u16(len(payload)) + label.ljust(16, b" ") + payload + _metadata_checksum(payload)
 
 
+def _slot_name(field: bytes) -> str:
+    return field.rstrip(b" \0").decode("latin-1")
+
+
 @dataclass(frozen=True)
 class SetupSlotImage:
     """The three per-slot blocks of a HELIX V EIGHT DSP ULTIMATE setup.
@@ -131,7 +135,7 @@ class SetupSlotImage:
 
     @property
     def name(self) -> str:
-        return self.metadata[2:18].rstrip(b" \0").decode("latin-1")
+        return _slot_name(self.metadata[2:18])
 
     def _validate(self) -> None:
         _decode_words(self.dsp, _DSP_EXTENT)
@@ -165,6 +169,13 @@ def _valid(device: Device, index: int) -> bool:
     if flag not in (b"\x00", b"\x01"):
         raise RuntimeError(f"unexpected validity flag for setup slot {index + 1}")
     return flag == b"\x01"
+
+
+def read_setup_slot_name(device: Device, slot: int) -> str | None:
+    index = _slot_index(device, slot)
+    if not _valid(device, index):
+        return None
+    return _slot_name(_read_block(device, METADATA, index, 18, start=2))
 
 
 def _read_dsp(device: Device, kind: int, index: int) -> bytes:

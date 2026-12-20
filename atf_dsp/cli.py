@@ -84,6 +84,17 @@ def cmd_slot_info(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_list_setups(args: argparse.Namespace) -> int:
+    with Device.connect(port=args.port, verbose=args.verbose) as dev:
+        names = [dev.read_setup_slot_name(n) for n in range(1, 11)]
+        active = dev.get_setup()
+    for n, name in enumerate(names, start=1):
+        label = "empty" if name is None else name or "(unnamed)"
+        marker = " [active]" if n == active else ""
+        print(f"slot {n}: {label}{marker}")
+    return 0
+
+
 def cmd_store_setup(args: argparse.Namespace) -> int:
     with Device.connect(port=args.port, verbose=args.verbose) as dev:
         image = dev.capture_setup_slot(args.template, args.name)
@@ -236,6 +247,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("n", type=int)
     p.add_argument("--port")
     p.set_defaults(func=cmd_slot_info)
+
+    p = sub.add_parser("list-setups", help="list V EIGHT Ultimate setup slots and mark the active slot")
+    p.add_argument("--port")
+    p.set_defaults(func=cmd_list_setups)
 
     p = sub.add_parser("store-setup", help="store the live tuning on a V EIGHT Ultimate")
     p.add_argument("n", type=int, help="destination slot (1-based)")

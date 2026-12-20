@@ -179,6 +179,15 @@ class Device:
             raise ValueError("setup number must be 1-10 (firmware maps N -> index N-1)")
         return self.proto.select_setup(n - 1)
 
+    def read_setup_slot_name(self, n: int) -> str | None:
+        """Read a V EIGHT Ultimate slot label without loading the setup image.
+
+        Return None for an unused slot or an empty string for a blank label.
+        """
+        from atf_dsp.slots import read_setup_slot_name
+
+        return read_setup_slot_name(self, n)
+
     def read_setup_slot(self, n: int) -> SetupSlotImage | None:
         """Read a V EIGHT Ultimate slot image, or return None for an unused slot."""
         from atf_dsp.slots import read_setup_slot
