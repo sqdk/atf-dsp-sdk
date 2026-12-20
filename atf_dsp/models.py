@@ -128,8 +128,10 @@ MODEL_AT01 = {
 # Only values VERIFIED against a real vendor .pct6 are listed; every other model returns
 # None (callers degrade gracefully) rather than guessing an id.
 #   VERIFIED: MATCH M 5.4DSP -> Dev=29 (user's real ~/Downloads/new-10-new-eq-2.pct6).
+#   VERIFIED: HELIX V EIGHT DSP ULTIMATE -> Dev=44 (PC-Tool V EIGHT demo .pct6, V=6.04.01/6.04.03).
 DEV_IDS = {
     "MATCH M 5.4DSP": 29,
+    "HELIX V EIGHT DSP ULTIMATE": 44,
 }
 
 

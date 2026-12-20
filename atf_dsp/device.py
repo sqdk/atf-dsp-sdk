@@ -6,6 +6,7 @@ hardware experiments.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Union
@@ -17,6 +18,8 @@ from atf_dsp.protocol import Protocol
 from atf_dsp.transport import Link
 
 AddrOrName = Union[int, str]
+
+logger = logging.getLogger(__name__)
 
 
 class ApplyError(RuntimeError):
@@ -249,14 +252,24 @@ class Device:
         Returns the snapshot dict (``{hex(addr): raw_bytes}``) on success.
         """
         # Snapshot the exact byte-width of each write so restore is faithful (the base
-        # Device.snapshot reads a fixed 4 bytes; EQ bands are 20).
+        # Device.snapshot reads a fixed 4 bytes; EQ bands are 20). A short/empty read is a
+        # HARD error before any write: storing a partial snapshot would make rollback
+        # write garbage/zeros back into the DSP.
         snap: Dict[str, bytes] = {}
         if snapshot:
             for target, value in writes:
+                width = len(value)
                 addr = self._resolve_addr(target)
                 key = hex(addr)
-                if key not in snap:
-                    snap[key] = self.read_param(addr, nbytes=len(value))
+                if key in snap:
+                    continue
+                data = self.read_param(addr, nbytes=width)
+                if not data or len(data) < width:
+                    raise ApplyError(
+                        f"snapshot read failed at {target} ({hex(addr)}): expected {width} bytes, "
+                        f"got {len(data) if data else 0} — aborting before any writes"
+                    )
+                snap[key] = bytes(data[:width])
         try:
             for target, value in writes:
                 self.write_param(target, bytes(value), safeload=True)
@@ -269,12 +282,19 @@ class Device:
                             f"readback mismatch at {target} ({hex(addr)}): "
                             f"wrote {bytes(value).hex()} but read {bytes(got).hex()}"
                         )
-        except Exception:
+        except Exception as original:
+            restore_error: Optional[Exception] = None
             if snapshot and snap:
                 try:
                     self.restore(snap)
-                except Exception:  # pragma: no cover - restore is best-effort
-                    pass
+                except Exception as exc:  # noqa: BLE001 - report, never mask restore failure
+                    restore_error = exc
+                    logger.error("write_verified restore failed: %s", exc)
+            if restore_error is not None:
+                raise ApplyError(
+                    f"write_verified failed ({original}); RESTORE FAILED ({restore_error}) — "
+                    f"the device may be in a partially-written state"
+                ) from original
             raise
         return snap
 

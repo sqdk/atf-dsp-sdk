@@ -3,9 +3,10 @@
 Enabled only when ATF_DSP_SDK_HW=<port> (e.g. ATF_DSP_SDK_HW=/dev/cu.usbmodem1234) is set;
 skipped otherwise so the offline suite stays green with no hardware.
 
-Safety: read-only by default. The write test is further gated by ATF_DSP_SDK_HW_WRITE=1,
-and it snapshots the target, writes back the *same* value, then restores — it never
-mutes and never leaves the amp on a changed setup. Setup switching uses 0x1F only.
+Safety: read-only by default. ANY test that writes or switches setup slots is gated by
+ATF_DSP_SDK_HW_WRITE=1. The write test snapshots the target, writes back the *same* value,
+then restores — it never mutes. Setup switching uses 0x1F only and restores the original
+slot.
 """
 from __future__ import annotations
 
@@ -42,6 +43,7 @@ def test_manual_enable_flag_is_zero(dev):
     assert flag in (0, None)
 
 
+@pytest.mark.skipif(not ALLOW_WRITE, reason="set ATF_DSP_SDK_HW_WRITE=1 to allow setup switching")
 def test_get_and_restore_setup_via_0x1f(dev):
     original = dev.get_setup()
     assert original is not None

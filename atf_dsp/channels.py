@@ -3,7 +3,7 @@
 This raises the raw ``MOD_..._ADDR`` parameter surface to the PC-Tool's mental
 model: physical *inputs*, *virtual* (tuning) channels, physical *outputs*, and the
 virtual->output *routing matrix*. It is DATA-DRIVEN and model-agnostic — every count
-and shape comes from ``tools/discover_channels.discover`` (the STRUCTURAL topology of
+and shape comes from ``atf_dsp.discovery.discover`` (the STRUCTURAL topology of
 one model's inflated ``.at01``) combined with a small ``<model>.channels.yaml``
 SEMANTIC overlay (labels, EQ-block roles, virtual identities, routing orientation).
 Nothing about a specific model is baked into the code here.
@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import math
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -36,12 +37,7 @@ from atf_dsp.models import model_fs
 from atf_dsp.params import ParamMap
 
 # discover() is the single source of structural truth — never re-implement it here.
-import sys as _sys
-
-_TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
-if str(_TOOLS_DIR) not in _sys.path:
-    _sys.path.insert(0, str(_TOOLS_DIR))
-from discover_channels import discover  # noqa: E402
+from atf_dsp.discovery import discover
 
 logger = logging.getLogger(__name__)
 
@@ -286,6 +282,54 @@ class _GraphicEqMixin:
         return self.eq_band(i, f=self.band_frequency(i), Q=q, gain_db=gain_db, kind=kind)
 
 
+class _GainCellMixin:
+    """Safe raw snapshot/restore helpers for channels whose gain + mute share ONE cell.
+
+    Writing 0 to the shared cell mutes the channel but loses its gain and polarity; the
+    :meth:`muted` context manager snapshots the raw cell first, mutes for the block, and
+    restores the exact raw word afterwards (including sign/polarity), so measurements can
+    mute/unmute without corrupting the tune. A failed/short snapshot read aborts BEFORE
+    any write (it is never treated as a mute cell value)."""
+
+    def read_gain_cell(self) -> int:
+        """Read the raw signed 32-bit gain/mute cell. Raises ChannelModelError on a failed
+        or short read (a valid muted cell returns 0)."""
+        dev = self._model.device
+        if dev is None:
+            raise ChannelModelError(f"{self.label}: reading the gain cell needs a Device")
+        ref = self.resolve_gain()
+        data = dev.read_param(ref.name, nbytes=4)
+        if not data or len(data) < 4:
+            raise ChannelModelError(
+                f"{self.label}: failed to read gain cell {ref.name} "
+                f"(expected 4 bytes, got {len(data) if data else 0})")
+        return int.from_bytes(data[:4], "big", signed=True)
+
+    def restore_gain_cell(self, raw: int) -> "_Channel":
+        """Write a previously-read raw signed gain/mute word back to the shared cell."""
+        if not -(1 << 31) <= int(raw) < (1 << 31):
+            raise ValueError(f"raw gain cell must be a signed 32-bit int, got {raw!r}")
+        ref = self.resolve_gain()
+        self._controls()._write_word(ref.addr, int(raw) & 0xFFFFFFFF)
+        return self
+
+    @contextmanager
+    def muted(self):
+        """Temporarily mute this channel, restoring the EXACT prior gain + polarity on exit.
+
+        Snapshots the shared gain/mute cell before muting; if the snapshot read fails, raises
+        ChannelModelError without writing. Restore runs even if the body raises, and a restore
+        failure propagates rather than being swallowed."""
+        raw = self.read_gain_cell()
+        ctrls = self._controls()
+        addr = self.resolve_gain().addr
+        ctrls._write_word(addr, 0)
+        try:
+            yield self
+        finally:
+            ctrls._write_word(addr, raw & 0xFFFFFFFF)
+
+
 class InputChannel(_Channel):
     """A physical line input. Input EQ and input mute are hardware-CONFIRMED."""
 
@@ -315,7 +359,7 @@ class InputChannel(_Channel):
         return self
 
 
-class OutputChannel(_GraphicEqMixin, _Channel):
+class OutputChannel(_GainCellMixin, _GraphicEqMixin, _Channel):
     """A physical amplifier output. Gain / mute / delay / crossover BY LETTER are
     hardware-CONFIRMED (non-provisional). The per-output EQ spans two cascaded blocks
     (EQ1[15] + EQ2[16]); the block ORDER is order-independent by construction (parametric
@@ -354,11 +398,20 @@ class OutputChannel(_GraphicEqMixin, _Channel):
         return self._model._resolve_output_polarity(self.letter)
 
     def resolve_eq_band(self, i: int) -> EqBandRef:
-        return self._model._resolve_class_eq("output", self.index + 1, i)
+        return self._model._resolve_class_eq("output", self.index + 1, i, letter=self.letter)
+
+    @property
+    def has_crossover(self) -> bool:
+        """True when this output carries a FILTERS crossover stage in the model (e.g. V EIGHT
+        Output N has none)."""
+        return self._model.output_has_crossover(self.letter)
 
     def resolve_crossover(self, kind: str, stage_pos: int = 0) -> EqBandRef:
         """Resolve one crossover biquad stage. kind in {highpass,lowpass}; stage_pos is the
         position within the section's 3-stage block (0 = 12 dB; 0,1 = 24 dB; 0,1,2 = 36 dB)."""
+        if not self.has_crossover:
+            raise ChannelModelError(
+                f"{self.label}: this model has no crossover FILTERS stage for output {self.letter}")
         stage = _XOVER_STAGES[kind][stage_pos]
         return self._model._resolve_output_xover(self.letter, stage)
 
@@ -408,7 +461,8 @@ class OutputChannel(_GraphicEqMixin, _Channel):
 
     def mute(self, muted: bool = True) -> "OutputChannel":
         # Muting writes 0 to the shared cell (loses gain+polarity); unmute restores 0 dB normal.
-        # To preserve gain/polarity across a mute, snapshot the raw cell and restore it.
+        # For a temporary mute that preserves the tune, use the `muted()` context manager or
+        # read_gain_cell()/restore_gain_cell().
         self._controls().set_mute(self.resolve_mute().name, muted)
         return self
 
@@ -573,6 +627,9 @@ class OutputChannel(_GraphicEqMixin, _Channel):
         dev = self._model.device
         if dev is None:
             raise ChannelModelError("recover_crossover needs a Device")
+        if not self.has_crossover:
+            return {kind: CrossoverRecovery(kind, None, None, None, None, 0)
+                    for kind in ("highpass", "lowpass")}
         if fs is None:
             fs = self._model.fs
         out: Dict[str, CrossoverRecovery] = {}
@@ -596,7 +653,7 @@ class OutputChannel(_GraphicEqMixin, _Channel):
         return out
 
 
-class VirtualChannel(_GraphicEqMixin, _Channel):
+class VirtualChannel(_GainCellMixin, _GraphicEqMixin, _Channel):
     """A virtual (tuning) channel from the PC-Tool 'Virtual' tab. Its 30-band EQ maps
     onto two consecutive 15-stage ``MOD_GLOBAL_EQ`` sub-blocks (bands 0..14 -> first
     sub-block, 15..29 -> second), read from the overlay's per-channel ``eq_subblocks``.
@@ -612,12 +669,13 @@ class VirtualChannel(_GraphicEqMixin, _Channel):
 
     def __init__(self, model: "ChannelModel", key: str,
                  eq_subblocks: List[str], index: int, pass_through: bool = False,
-                 setup_label: Optional[str] = None) -> None:
+                 setup_label: Optional[str] = None, has_gain: bool = True) -> None:
         super().__init__(model, key, f"Virtual {key}", setup_label)
-        self.key = key            # overlay letter key (A..I incl. 'G' = pass-through, no EQ)
+        self.key = key            # overlay letter key (A..P incl. pass-throughs)
         self.role = setup_label or key   # backward-compat alias (older callers used .role)
         self.index = index        # 0-based position in the overlay's channel table
         self.eq_subblocks = list(eq_subblocks)
+        self.has_gain = bool(has_gain)
         # A pass-through channel (e.g. Virtual G) carries no EQ: overlay marks pass_through
         # (or simply omits eq_subblocks). Its EQ accessors raise a clear error.
         self.pass_through = bool(pass_through) or not self.eq_subblocks
@@ -646,10 +704,13 @@ class VirtualChannel(_GraphicEqMixin, _Channel):
         return self
 
     def resolve_gain(self) -> ParamRef:
+        if not self.has_gain:
+            raise ChannelModelError(
+                f"virtual '{self.key}' has no gain/mute cell in this model (overlay has_gain=false)")
         return self._model._resolve_virtual_gain(self.index)
 
     def resolve_mute(self) -> ParamRef:
-        return self._model._resolve_virtual_gain(self.index)   # same VCP gain/mute cell
+        return self.resolve_gain()   # same VCP gain/mute cell
 
     def gain(self, db: float) -> "VirtualChannel":
         # Virtual gain/level = VCP gain/mute cell (hw-confirmed: MOD_VCPMUTE_ALG0_MUTE{index}).
@@ -658,6 +719,7 @@ class VirtualChannel(_GraphicEqMixin, _Channel):
 
     def mute(self, muted: bool = True) -> "VirtualChannel":
         # Same VCP cell as gain: mute -> 0; unmute -> 0 dB (call gain() to set a level).
+        # For a temporary mute that preserves the gain, use the `muted()` context manager.
         self._controls().set_mute(self.resolve_mute().name, muted)
         return self
 
@@ -1006,7 +1068,8 @@ class ChannelModel:
         return VirtualChannel(self, key,
                               list(cfg.get("eq_subblocks", []) or []), index,
                               pass_through=bool(cfg.get("pass_through", False)),
-                              setup_label=cfg.get("label"))
+                              setup_label=cfg.get("label"),
+                              has_gain=bool(cfg.get("has_gain", True)))
 
     def _virtual_channel_table(self) -> Dict[str, dict]:
         vc = self.overlay.get("virtual_channels", {}) or {}
@@ -1172,10 +1235,13 @@ class ChannelModel:
             self._require(n)
         return EqBandRef(names=names, base=base, base_addr=addr, block="INPUTEQ", stage=i, provisional=False)
 
-    def _resolve_class_eq(self, cls: str, instance: int, i: int) -> EqBandRef:
+    def _resolve_class_eq(self, cls: str, instance: int, i: int, letter: Optional[str] = None) -> EqBandRef:
         block, stage = self._band_to_block_stage(cls, i)
         template = self._templates[block.lower()]
-        names = self._eq_names(template, coeff_kwargs={"inst": _inst(instance), "band": stage})
+        kwargs = {"inst": _inst(instance), "band": stage}
+        if letter is not None:
+            kwargs["letter"] = letter.upper()
+        names = self._eq_names(template, coeff_kwargs=kwargs)
         base = names[0]
         addr = self._require(base)
         for n in names[1:]:
@@ -1247,10 +1313,15 @@ class ChannelModel:
 
     def _resolve_virtual_eq_bypass(self, key: str) -> ParamRef:
         """Resolve a virtual channel's whole-EQ (GLOBAL_EQ) bypass mono-mux — the bypass cell for
-        the region+side that its EQ bands already resolve into. Raises for a pass-through virtual
-        (no EQ). Same encoding as the output bypass (int32 1=bypass/0=active)."""
-        prefix = _VIRTUAL_EQ_BYPASS_PREFIX.get(key.upper())
-        if prefix is None:
+        the region+side that its EQ bands already resolve into. The overlay's per-channel
+        ``eq_bypass`` prefix is authoritative (models differ in zone/side names); the legacy
+        ``_VIRTUAL_EQ_BYPASS_PREFIX`` table remains a fallback for overlays without it. Raises
+        for a pass-through virtual (no EQ). Same encoding as the output bypass (int32
+        1=bypass/0=active)."""
+        key_u = key.upper()
+        cfg = self._virtual_channel_table().get(key_u) or {}
+        prefix = cfg.get("eq_bypass") or _VIRTUAL_EQ_BYPASS_PREFIX.get(key_u)
+        if not prefix:
             raise ChannelModelError(f"virtual {key} has no GLOBAL_EQ bypass (pass-through / no EQ)")
         matches = [n for n in self.params.names() if n.startswith(prefix) and n.endswith("INDEX")]
         if not matches:
@@ -1265,6 +1336,18 @@ class ChannelModel:
         index = self.input_letters.index(letter.upper())
         name = self._templates["input_mute"].format(index=index)
         return ParamRef(name=name, addr=self._require(name), provisional=False)
+
+    def output_has_crossover(self, letter: str) -> bool:
+        """True when *letter* has a crossover FILTERS stage in the discovered topology."""
+        letter = letter.upper()
+        xovers = self.topology.get("outputs", {}).get("xover_letters")
+        if xovers:
+            return letter in {str(x).upper() for x in xovers}
+        try:
+            self._resolve_output_xover(letter, 0)
+            return True
+        except ChannelModelError:
+            return False
 
     def _resolve_output_xover(self, letter: str, stage: int) -> EqBandRef:
         # Resolve one FILTERS biquad stage (hw-confirmed: HP stages [0,1,2], LP [3,4,5]).

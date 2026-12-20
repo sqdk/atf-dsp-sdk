@@ -20,7 +20,7 @@ on top.
 2. **`Setup` model.**
    - `Setup.load(path)` → decrypt + parse; `Setup.from_xml(bytes)` parses decrypted XML.
    - `Setup.metadata` (`SetupMetadata`): `pid` (`<ATF Dev>` — the tool's INTERNAL device
-     id, e.g. 50; **not** the USB PID), `version` (`V`), `filename` (`FN`), `outs`, `ins`,
+     id, e.g. 41; **not** the USB PID), `version` (`V`), `filename` (`FN`), `outs`, `ins`,
      plus every root attribute in `.raw`.
    - `Setup.outputs` / `Setup.inputs` (`Channel`): `index`, `name` (friendly text label if
      the setup carries one — the shipped sample carries none), `name_code` (`CN`),
@@ -75,6 +75,6 @@ setup.save("copy.pct6")
 # dry-run apply onto a (dry-run) device — no hardware
 dev = Device(link=Link(dry_run=True), param_map=ParamMap.load("MatchM54DSP"),
              model="MATCH M 5.4DSP")
-res = dev.apply_setup(setup, dry_run=True, force=True)   # force: Dev=50 != device PID
+res = dev.apply_setup(setup, dry_run=True, force=True)   # force: Dev=41 != device PID
 print(res)                                                # ApplyResult(writes=..., frames=...)
 ```
